@@ -179,7 +179,16 @@ func handleTask(ctx context.Context, detail json.RawMessage) error {
 	// event: the record is already in hand, and the event carries no tenant of
 	// its own. It is empty before per-tenant fan-out, which Streak reads as the
 	// single tenant the pre-fan-out ledger describes.
-	title, body := opsalert.FormatTask(opsalert.Streak(recs, command, own.UserID))
+	v := opsalert.Streak(recs, command, own.UserID)
+	// The verdict gets a line whatever it is, so "did the streak fire, and how
+	// long had it been failing?" is a log query rather than marker archaeology.
+	// Every other branch above logs its reason for staying quiet; this branch
+	// — the common one — logged nothing either way, which is why the
+	// 2026-12-01 audit could only date the pushes from S3 mtimes.
+	log.Printf("task %s: verdict %s streak=%d elapsed=%s for %s%s",
+		logSafe(d.taskID()), v.Kind, v.Streak, v.Elapsed,
+		logSafe(command), logSafe(opsalert.TenantTag(v.UserID)))
+	title, body := opsalert.FormatTask(v)
 	return sendOnce(ctx, markers, d.alert(title, body))
 }
 
