@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -361,7 +362,11 @@ func TestLedgerReader_ReadsNewestFirst(t *testing.T) {
 		run("middle", optimizeCmd, opsalert.StatusSuccess, 0),
 		run("oldest", optimizeCmd, opsalert.StatusSuccess, 0),
 	})
-	recs, err := ledger.recent(context.Background(), ledgerWindow)
+	// These records carry no started_at at all, which is the second thing
+	// this asserts: a record the cutoff cannot be applied to is kept, because
+	// Streak counts a streak by ordering and would otherwise lose a run to a
+	// malformed timestamp.
+	recs, err := ledger.since(context.Background(), hbNow.Add(-30*24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,18 +381,32 @@ func TestLedgerReader_ReadsNewestFirst(t *testing.T) {
 	}
 }
 
-func TestLedgerReader_RespectsTheWindow(t *testing.T) {
+// The read is bounded by the cutoff and by nothing else: how many records lie
+// inside it is whatever the ledger's traffic puts there. This is the property
+// the count window did not have, and the reason one command's history could be
+// truncated by another command's volume.
+func TestLedgerReader_StopsAtTheCutoffNotAtACount(t *testing.T) {
 	var recs []opsalert.Record
-	for i := 0; i < 10; i++ {
-		recs = append(recs, run(fmt.Sprintf("t%02d", i), optimizeCmd, opsalert.StatusSuccess, 0))
+	for i := 0; i < 40; i++ {
+		recs = append(recs, ranAt(fmt.Sprintf("t%02d", i), optimizeCmd,
+			time.Duration(i)*time.Hour, opsalert.StatusSuccess))
 	}
 	fakeLedger(t, recs)
-	got, err := ledger.recent(context.Background(), 4)
+
+	// More than fetchConcurrency records in all, so the cutoff is reached
+	// part-way through the chunked walk rather than inside the first chunk.
+	got, err := ledger.since(context.Background(), hbNow.Add(-36*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 4 {
-		t.Errorf("got %d records, want 4", len(got))
+	// 37, not 36: the cutoff is inclusive — "started at or after" — so the
+	// record sitting exactly on it is inside the window.
+	if len(got) != 37 {
+		t.Fatalf("got %d records, want the 37 at or after the cutoff", len(got))
+	}
+	if got[len(got)-1].ID != "t36" {
+		t.Errorf("oldest kept = %q, want t36 — the record exactly on the cutoff is kept",
+			got[len(got)-1].ID)
 	}
 }
 
@@ -646,3 +665,125 @@ func TestHandleTask_LongOutageKeepsReachingThePushChannel(t *testing.T) {
 		t.Errorf("no escalation reported the outage's length: %v", *got)
 	}
 }
+
+// --- The ledger read's bound (the 2026-12-07 audit) ---
+
+// failedAt is ranAt with the exit code and log tail a real FAILED record
+// carries, so what this drives through handleTask renders the message
+// production would have sent.
+func failedAt(id, command string, ago time.Duration) opsalert.Record {
+	r := ranAt(id, command, ago, opsalert.StatusFailed)
+	one := 1
+	r.ExitCode = &one
+	r.LogTail = "fantrax API error STALE_CLIENT: outdated cached version"
+	return r
+}
+
+// TestHandleTask_DailyStreakSurvivesABusyLedger is the measured defect, driven
+// end to end through the Lambda.
+//
+// The streak read used to take the newest 200 ledger records. 200 was chosen at
+// "~26 runs/day across all jobs ... roughly a week of history"; the audit
+// measured 68.2 runs/day, so 200 records was under three days, and a daily
+// command's six-failure outage reached the grader as three failures — which is
+// exactly opsalert.EscalateAt, so the verdict that should have said "down for
+// five days" said "3× in a row" and re-armed its escalation off the truncation
+// rather than off the outage.
+//
+// Both halves are asserted against the same seeded ledger. The first half
+// re-reads it at the old bound and insists the truncation is really there, so
+// this cannot quietly pass for the wrong reason if the fixture ever stops
+// reproducing the measurement; the second half asserts the streak the Lambda
+// now grades from that identical history.
+func TestHandleTask_DailyStreakSurvivesABusyLedger(t *testing.T) {
+	const (
+		daily  = "grade"
+		filler = "optimize --archive-projections"
+		// The measured fleet rate, and the window it made of 200 records.
+		fleetPerDay = 68
+		oldWindow   = 200
+		days        = 7
+	)
+	freezeClock(t, hbNow)
+	// The live cadence table's three shapes. The weekly entry is what sets the
+	// horizon — see opsalert.StreakHorizon — so this exercises the production
+	// bound rather than the no-table floor.
+	withSchedules(t, []opsalert.Schedule{
+		{Command: filler, MaxGapSeconds: 13 * 3600},
+		{Command: daily, MaxGapSeconds: 26 * 3600},
+		{Command: "recap-site --out dist", MaxGapSeconds: 8 * 24 * 3600},
+	})
+
+	// Six consecutive daily failures, newest first, and the success that opened
+	// the outage one day behind the last of them. Five minutes past the hour so
+	// a daily record never ties with a filler record on its timestamp.
+	const skew = 5 * time.Minute
+	var recs []opsalert.Record
+	for i := 0; i < 6; i++ {
+		recs = append(recs, failedAt(fmt.Sprintf("grade-d%d", i), daily,
+			time.Duration(i)*24*time.Hour+skew))
+	}
+	recs = append(recs, ranAt("grade-d6", daily, 6*24*time.Hour+skew, opsalert.StatusSuccess))
+
+	// The rest of the fleet, healthy, at the rate that did the truncating.
+	for i := 0; i < days*fleetPerDay; i++ {
+		recs = append(recs, ranAt(fmt.Sprintf("fleet-%04d", i), filler,
+			time.Duration(i)*(24*time.Hour/fleetPerDay), opsalert.StatusSuccess))
+	}
+	sort.SliceStable(recs, func(i, j int) bool {
+		return recs[i].Started().After(recs[j].Started())
+	})
+	fakeLedger(t, recs)
+
+	ctx := context.Background()
+
+	// Half one: the count bound really does hide half this outage.
+	keys, err := ledger.keys(ctx, oldWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	truncated := ledger.fetch(ctx, keys)
+	seen := 0
+	for _, r := range truncated {
+		if r.Command == daily && r.Status == opsalert.StatusFailed {
+			seen++
+		}
+	}
+	if seen != opsalert.EscalateAt {
+		t.Fatalf("the newest %d records hold %d of the %d daily failures, want %d — "+
+			"the fixture no longer reproduces the measured read",
+			oldWindow, seen, 6, opsalert.EscalateAt)
+	}
+	if old := opsalert.Streak(truncated, daily, ""); old.Streak != opsalert.EscalateAt || !old.AtLeast {
+		t.Errorf("at the old bound: Streak=%d AtLeast=%v, want %d/true",
+			old.Streak, old.AtLeast, opsalert.EscalateAt)
+	}
+
+	// Half two: what the Lambda grades now, from that same ledger.
+	got := capture(t)
+	fakeMarkers(t)
+	if err := handleTask(ctx, ecsDetail("grade-d0", "STOPPED", "", ptrInt(1),
+		strings.Fields(daily))); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 1 {
+		t.Fatalf("got %d sends, want 1: %v", len(*got), *got)
+	}
+	msg := (*got)[0]
+	// Six, not three, and five days, not two — and no "+", because the success
+	// that opened the outage is now inside the window, so both numbers are
+	// exact rather than lower bounds.
+	if !strings.Contains(msg, "failed 6× in a row over 5d") {
+		t.Errorf("send = %q, want a six-failure streak spanning five days", msg)
+	}
+	for _, bound := range []string{"6×+", "5d+", fmt.Sprintf("%d×", opsalert.EscalateAt)} {
+		if strings.Contains(msg, bound) {
+			t.Errorf("send = %q, must not report %q: the whole streak and its start are in evidence",
+				msg, bound)
+		}
+	}
+}
+
+// ptrInt is the exit-code pointer ecsDetail takes. The tests above each declare
+// their own local; this one needs it inside a call.
+func ptrInt(n int) *int { return &n }

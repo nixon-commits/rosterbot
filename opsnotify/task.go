@@ -132,7 +132,31 @@ func handleTask(ctx context.Context, detail json.RawMessage) error {
 		return nil
 	}
 
-	recs, err := ledger.recent(ctx, ledgerWindow)
+	// The streak read is bounded by TIME, not by a count of records, and that
+	// is what makes every number in the alert below its own command's history
+	// rather than a reading of how busy the rest of the fleet was.
+	//
+	// The count window this replaced read the newest 200 records and justified
+	// itself at "~26 runs/day across all jobs ... roughly a week of history".
+	// The 2026-12-07 audit measured 68.2 runs/day, so a week of history was
+	// really under three days, and the two commands at either end of the
+	// cadence table were both graded wrongly by it. A daily command's six
+	// failures over five days arrived truncated to exactly three — which is
+	// opsalert.EscalateAt, so the escalation re-armed off the truncation
+	// instead of off the outage. The two weekly commands fared worse: under
+	// three days cannot reach a weekly job's own previous run at all, so every
+	// failure of theirs graded as a fresh first failure and neither could ever
+	// reach EscalateAt.
+	//
+	// A duration decouples a command's visible history from the fleet's
+	// volume: how much of its own past a command gets now depends on its own
+	// cadence and on nothing else. See opsalert.StreakHorizon for how far back
+	// that is and why that far.
+	//
+	// schedules may be nil here. JOB_SCHEDULES configures the heartbeat, and
+	// the failure path has to keep working without it, which StreakHorizon
+	// answers with a floor rather than with an empty window.
+	recs, err := ledger.since(ctx, opsalert.StreakHorizon(schedules, now().UTC()))
 	if err != nil {
 		return err
 	}

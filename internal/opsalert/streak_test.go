@@ -771,12 +771,15 @@ func TestStreak_ReEscalatesOnTheAbsoluteBoundary(t *testing.T) {
 // TestStreak_SaturatedLedgerWindowStillReEscalates is why the buckets are
 // absolute rather than measured from the streak's first failure.
 //
-// opsnotify hands Streak a bounded slice of the ledger (opsnotify/ledger.go's
-// ledgerWindow, 200 records, measured at under three days), so a long outage
-// arrives TRUNCATED: the oldest failure Streak can see slides forward by one
-// run for every run that lands. A window measured from that record stops
+// opsnotify hands Streak a bounded slice of the ledger (StreakHorizon, and
+// opsnotify/ledger.go's ledgerCap behind it), so an outage longer than that
+// window arrives TRUNCATED: the oldest failure Streak can see slides forward by
+// one run for every run that lands. A window measured from that record stops
 // widening the moment the slice saturates, and a frozen window re-escalates
-// either on every single run or never again.
+// either on every single run or never again. The window is a horizon rather
+// than a count of records now, which moved it from under three days to ~16 —
+// further out, and just as saturable, which is why this test fixes a tiny slice
+// rather than any particular production bound.
 //
 // This replays a ten-day hourly outage through a deliberately tiny slice and
 // asserts the repeats keep the clock's pace rather than the slice's.
@@ -853,5 +856,112 @@ func TestStreak_MarksAWindowCappedStreakAsALowerBound(t *testing.T) {
 	}
 	if v.Streak != 8 || v.Elapsed != 7*time.Hour {
 		t.Errorf("Streak=%d Elapsed=%s, want 8/7h", v.Streak, v.Elapsed)
+	}
+}
+
+// TestStreakHorizon pins the arithmetic the read is bounded by, because the
+// bound it replaced went wrong exactly here: its comment stated a rate
+// ("~26 runs/day") that nothing asserted, and when the real rate reached 68.2
+// the comment stayed true-looking while the window silently shrank to under
+// three days. A horizon derived from the declared cadences cannot drift that
+// way, but it CAN be mis-derived, so the derivation is the thing to pin.
+func TestStreakHorizon(t *testing.T) {
+	const (
+		hourly = 13 * 3600      // the real hourlyGap: 11h overnight window + 2h
+		daily  = 26 * 3600      // 24h + 2h slack
+		weekly = 8 * 24 * 3600  // 7d + 1d slack
+		absurd = 20 * 24 * 3600 // a cadence nobody declares, to prove nothing is capped here
+	)
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	for _, tt := range []struct {
+		name string
+		gaps []int
+		want time.Duration
+		why  string
+	}{{
+		name: "the live table is sized by its slowest job",
+		gaps: []int{hourly, daily, weekly, daily, hourly},
+		// Two of the weekly job's 8-day gaps: enough to reach the third
+		// consecutive failure of the slowest thing that runs.
+		want: 16 * 24 * time.Hour,
+		why:  "the two weekly jobs are what the horizon has to cover",
+	}, {
+		name: "without the weekly jobs the floor is what binds",
+		gaps: []int{hourly, daily},
+		// Two daily gaps is 52h, which is barely better than the count window
+		// this replaced; the floor is there so the common case is not graded
+		// by a two-day memory.
+		want: minStreakSpan,
+		why:  "2 x 26h is 52h, under the floor",
+	}, {
+		name: "no cadence table at all still reads a usable window",
+		gaps: nil,
+		// The failure path runs without JOB_SCHEDULES. Deriving the span from
+		// an empty table gives zero, and a zero-length window means the
+		// Lambda grades every failure against no history whatsoever.
+		want: minStreakSpan,
+		why:  "an empty table must not collapse the window to nothing",
+	}, {
+		name: "a slower cadence than any declared today widens it",
+		gaps: []int{daily, absurd},
+		want: 40 * 24 * time.Hour,
+		why:  "the span follows the table rather than a number written here",
+	}} {
+		t.Run(tt.name, func(t *testing.T) {
+			var scheds []Schedule
+			for i, g := range tt.gaps {
+				scheds = append(scheds, Schedule{Command: string(rune('a' + i)), MaxGapSeconds: g})
+			}
+			got := StreakHorizon(scheds, now)
+			if want := now.Add(-tt.want); !got.Equal(want) {
+				t.Errorf("StreakHorizon = %s (%s back), want %s (%s back) — %s",
+					got, now.Sub(got), want, tt.want, tt.why)
+			}
+		})
+	}
+}
+
+// The horizon exists to reach the EscalateAt'th consecutive failure of the
+// slowest declared schedule, so that every rung of the ladder is reachable for
+// every job. That is a claim about Streak, not only about arithmetic, so it is
+// asserted through Streak: three weekly failures inside the horizon escalate,
+// where the count window they replaced could not see a weekly job's own
+// previous run and graded every failure as a first one.
+func TestStreakHorizon_ReachesAWeeklyJobsEscalation(t *testing.T) {
+	const cmd = "recap-site --out dist"
+	weekly := []Schedule{{Command: cmd, MaxGapSeconds: 8 * 24 * 3600}}
+	now := time.Date(2026, 12, 7, 11, 0, 0, 0, time.UTC)
+	cutoff := StreakHorizon(weekly, now)
+
+	// Three consecutive Monday failures, newest first, and the success behind
+	// them one week further back.
+	var hist []Record
+	for i := 0; i < 3; i++ {
+		hist = append(hist, timedRun(cmd, StatusFailed, now.Add(-time.Duration(i)*7*24*time.Hour)))
+	}
+	behind := timedRun(cmd, StatusSuccess, now.Add(-3*7*24*time.Hour))
+
+	for _, r := range hist {
+		if r.Started().Before(cutoff) {
+			t.Fatalf("failure at %s falls outside the horizon (%s); the third weekly "+
+				"failure must be reachable or a weekly job can never escalate",
+				r.Started(), cutoff)
+		}
+	}
+	// And the success behind it does NOT fit, by design: one more cadence gap
+	// would cost more records than the Lambda can read. AtLeast is what says
+	// so in the alert.
+	if !behind.Started().Before(cutoff) {
+		t.Errorf("the success behind the streak is inside the horizon (%s); "+
+			"StreakHorizon has grown a gap it cannot pay for", cutoff)
+	}
+
+	v := Streak(hist, cmd, "")
+	if v.Kind != Escalated || v.Streak != 3 {
+		t.Errorf("Kind=%v Streak=%d, want Escalated/3", v.Kind, v.Streak)
+	}
+	if !v.AtLeast {
+		t.Error("AtLeast = false, but the success behind this streak is past the horizon")
 	}
 }

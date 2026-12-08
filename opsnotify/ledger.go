@@ -13,23 +13,33 @@ import (
 	"github.com/nixon-commits/rosterbot/internal/statestore/layout"
 )
 
-// ledgerWindow is how many of the newest ledger records to read when computing
-// a streak. At ~26 runs/day across all jobs that is roughly a week of history —
-// far past any outage whose exact length still matters, and bounded so the
-// Lambda's work does not grow with the ledger.
-const ledgerWindow = 200
+// ledgerCap bounds a time-bounded ledger read. The horizon the caller asks for
+// is the real stopping condition; this is only a backstop against a ledger that
+// has grown far denser than the cadence table those horizons come from implies,
+// so one slow invocation cannot run out the 60s Lambda ceiling.
+//
+// The arithmetic, at the 68.2 runs/day the 2026-12-07 audit measured: the
+// deepest horizon either caller asks for is twice the weekly 8-day MaxGap —
+// ~16 days, so ~1090 records. 1500 leaves about a third again in headroom
+// before the cap starts binding, and when it does bind it degrades back into
+// exactly the count window this file used to have, whose shortfall
+// opsalert.Verdict.AtLeast already reports as a lower bound rather than as a
+// measurement.
+//
+// One constant for both reads rather than one each. The cap is a property of
+// `since` rather than of the question being asked, both questions resolve to
+// the same depth at today's cadences (opsalert.Horizon and
+// opsalert.StreakHorizon agree on ~16 days for entirely different reasons), and
+// two names for one number invite them to drift apart for no reason.
+const ledgerCap = 1500
 
-// heartbeatCap bounds the heartbeat's time-bounded read. The horizon (twice the
-// longest declared cadence, ~16 days) is the real stopping condition; this is
-// only a backstop against a ledger that has grown far denser than the ~26
-// runs/day it was sized for, so one slow invocation cannot run out the 60s
-// Lambda ceiling.
-const heartbeatCap = 1500
-
-// fetchConcurrency is how many ledger objects are read at once. Sequential reads
-// of the 200-record streak window already cost 2-4s of the 60s budget, and the
-// heartbeat's horizon is several times that; a timeout here is a *silently
-// missed* alert, so the read is widened rather than left to grow into one.
+// fetchConcurrency is how many ledger objects are read at once. Both reads are
+// bounded by time, so the fetch is sized by the horizon rather than by a fixed
+// window: ~1090 objects at today's rate, one GetObject each. The 200-record
+// window this replaced measured 2-4s read one at a time, which puts the
+// horizon's depth at 10-20s of the 60s budget if it were read the same way.
+// A timeout here is a *silently missed* alert, so the read is widened rather
+// than left to grow into one.
 const fetchConcurrency = 32
 
 // ledgerReader reads run ledger records straight out of S3.
@@ -100,7 +110,7 @@ func basename(key string) string {
 // may live in a partition that sorts last, so every key has to be seen before
 // the newest N are known. Only the listing pays this — the fetch, which is the
 // expensive part at one GetObject per record, still stops at limit. At the
-// ~26 runs/day this is sized for that is a handful of ListObjectsV2 calls, and
+// measured 68.2 runs/day that is a handful of ListObjectsV2 calls, and
 // the walk follows continuation tokens so a partition cannot be hidden behind a
 // page boundary (rosterbot-432, which partitions make easier to hit: one page
 // can now be filled entirely by one tenant).
@@ -163,29 +173,32 @@ func (l *ledgerReader) fetch(ctx context.Context, keys []string) []opsalert.Reco
 	return recs
 }
 
-// recent returns the newest `limit` records, newest first.
-func (l *ledgerReader) recent(ctx context.Context, limit int) ([]opsalert.Record, error) {
-	keys, err := l.keys(ctx, limit)
-	if err != nil {
-		return nil, err
-	}
-	return l.fetch(ctx, keys), nil
-}
-
 // since returns every record started at or after cutoff, newest first.
 //
-// This is the heartbeat's read, and it is bounded by *time* rather than by
-// count on purpose. A fixed count is unsound for the question the heartbeat
-// asks: the hourly Lineup job writes ~14 records a day, so a weekly job's
-// perfectly healthy run sits ~180 records deep and a 200-record window would
-// drop it on any busy week — reporting a live job as never having run. Reading
-// back to a cutoff derived from the declared cadences makes the absence of a
-// record proof of absence.
+// This is the Lambda's only ledger read, and it is bounded by *time* rather
+// than by count on purpose. Both callers need that, for reasons that are worth
+// keeping apart even though they size the same read.
+//
+// A fixed count is unsound for the question the heartbeat asks: the hourly
+// Lineup job writes ~14 records a day, so a weekly job's perfectly healthy run
+// sits ~180 records deep and a 200-record window would drop it on any busy week
+// — reporting a live job as never having run. Reading back to a cutoff derived
+// from the declared cadences makes the absence of a record proof of absence.
+//
+// It is unsound for the streak's question in the mirror image of that. A count
+// window makes how much of its OWN history a command can see a function of how
+// busy every other job was, so one command's failure streak is truncated by its
+// neighbours' traffic: the same 200 records were under three days at the
+// measured 68.2 runs/day, which cut a daily command's six-failure outage down
+// to three. See opsalert.StreakHorizon for how far back that read has to go.
 //
 // Keys are time-ordered, so the walk stops at the first chunk that reaches past
-// the cutoff rather than reading the whole ledger.
+// the cutoff rather than reading the whole ledger. A record whose started_at
+// cannot be parsed is KEPT rather than dropped, and does not stop the walk:
+// Streak counts by ordering rather than by timestamp, so an unreadable stamp
+// must cost the alert's pacing and not its count.
 func (l *ledgerReader) since(ctx context.Context, cutoff time.Time) ([]opsalert.Record, error) {
-	keys, err := l.keys(ctx, heartbeatCap)
+	keys, err := l.keys(ctx, ledgerCap)
 	if err != nil {
 		return nil, err
 	}
