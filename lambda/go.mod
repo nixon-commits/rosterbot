@@ -71,4 +71,4 @@ require (
 
 replace github.com/nixon-commits/rosterbot => ../
 
-replace github.com/pmurley/go-fantrax => github.com/nixon-commits/go-fantrax v0.1.14-0.20260914175813-b00c89a95468
+replace github.com/pmurley/go-fantrax => github.com/nixon-commits/go-fantrax v0.1.14-0.20261203193851-cd1439b4f1d7
