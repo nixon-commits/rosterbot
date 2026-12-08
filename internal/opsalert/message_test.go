@@ -3,6 +3,7 @@ package opsalert
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func failed(command, logTail string, exit int) *Record {
@@ -189,5 +190,76 @@ func TestJobName(t *testing.T) {
 		if got := JobName(in); got != want {
 			t.Errorf("JobName(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// A re-escalation that reads exactly like the one six hours before it is the
+// kind an operator swipes away, so the span is what carries the news. The count
+// cannot: "failed 2x in a row" is a flap on an hourly job and two days of
+// downtime on a daily one.
+func TestFormatTask_EscalatedCarriesTheStreakSpan(t *testing.T) {
+	tests := []struct {
+		name    string
+		elapsed time.Duration
+		want    string
+		absent  string
+	}{
+		{"a day down", 24 * time.Hour, "over 24h", ""},
+		// humanDuration only reaches for days at 48h, so the outage that
+		// prompted all this reads "over 44h" — more use on a lock screen than
+		// "1d" would be.
+		{"the 2026-12-01 outage", 44 * time.Hour, "over 44h", ""},
+		{"three days down", 72 * time.Hour, "over 3d", ""},
+		{"an hour down", 90 * time.Minute, "over 1h", ""},
+		// No span to report: every alert written before Elapsed existed, and
+		// any streak whose timestamps cannot be read. The body must read
+		// exactly as it did.
+		{"span unknown", 0, "", "over"},
+		// Below a minute humanDuration renders "<1m", which would read as a
+		// bug beside a streak that spans at least two runs.
+		{"span below a minute", 30 * time.Second, "", "over"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, body := FormatTask(Verdict{
+				Kind:    Escalated,
+				Command: "grade",
+				Streak:  2,
+				Elapsed: tt.elapsed,
+				Failure: failed("grade", "boom", 1),
+			})
+			if tt.want != "" && !strings.Contains(body, tt.want) {
+				t.Errorf("body = %q, want it to contain %q", body, tt.want)
+			}
+			if tt.absent != "" && strings.Contains(body, tt.absent) {
+				t.Errorf("body = %q, want no %q in it", body, tt.absent)
+			}
+		})
+	}
+}
+
+// A streak whose start is not in evidence must not read as exact. "failed 24x+
+// in a row over 2d+" is what is actually known when the ledger slice holds
+// nothing but failures.
+func TestFormatTask_MarksALowerBoundStreak(t *testing.T) {
+	v := Verdict{
+		Kind:    Escalated,
+		Command: "optimize",
+		Streak:  24,
+		Elapsed: 47 * time.Hour,
+		AtLeast: true,
+		Failure: failed("optimize", "boom", 1),
+	}
+	_, body := FormatTask(v)
+	for _, want := range []string{"24\u00d7+", "over 47h+"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body = %q, want it to contain %q", body, want)
+		}
+	}
+
+	// And an exact streak carries no marks at all.
+	v.AtLeast = false
+	if _, body := FormatTask(v); strings.Contains(body, "+") {
+		t.Errorf("body = %q, want no + on an exact streak", body)
 	}
 }

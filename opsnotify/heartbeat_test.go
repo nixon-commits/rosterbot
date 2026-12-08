@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"testing"
 	"time"
@@ -359,5 +362,75 @@ func TestDispatch_RoutesHeartbeat(t *testing.T) {
 	}
 	if len(*got) != 1 {
 		t.Fatalf("got %d sends, want 1: %v", len(*got), *got)
+	}
+}
+
+// captureLogs redirects the standard logger for the duration of the test. The
+// Lambda's only observability is its CloudWatch log group, so a line it does
+// not print is a line nobody can query — which makes the lines themselves worth
+// asserting on.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+	})
+	return &buf
+}
+
+// A heartbeat page that WORKED must leave a line behind. This loop logged the
+// send error and the already-reported skip, but said nothing at all on success
+// — so the single invocation that actually paged during the 2026-12-01 outage
+// was the one invocation with no trace in the log group, and it had to be dated
+// from the marker object's mtime in S3 instead.
+func TestHandleHeartbeat_LogsThePageThatWorked(t *testing.T) {
+	freezeClock(t, hbNow)
+	withSchedules(t, dailySched)
+	timedLedger(t, []opsalert.Record{ranAt("g1", "grade", 40*time.Hour, opsalert.StatusSuccess)})
+	got := capture(t)
+	fakeMarkers(t)
+	logs := captureLogs(t)
+
+	if err := handleHeartbeat(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 1 {
+		t.Fatalf("got %d sends, want 1: %v", len(*got), *got)
+	}
+	out := logs.String()
+	for _, want := range []string{"alerted", "grade", "g1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log does not mention %q after a successful page; log was:\n%s", want, out)
+		}
+	}
+}
+
+// And the failure mode it must not introduce: a send that failed logs the
+// error and NOT the success line, so the log cannot claim a page that never
+// landed.
+func TestHandleHeartbeat_DoesNotLogAPageThatFailed(t *testing.T) {
+	freezeClock(t, hbNow)
+	withSchedules(t, dailySched)
+	timedLedger(t, []opsalert.Record{ranAt("g1", "grade", 40*time.Hour, opsalert.StatusSuccess)})
+	fakeMarkers(t)
+	logs := captureLogs(t)
+
+	prev := send
+	send = func(context.Context, string, string) error { return errors.New("pushover unreachable") }
+	t.Cleanup(func() { send = prev })
+
+	if err := handleHeartbeat(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	out := logs.String()
+	if strings.Contains(out, "alerted") {
+		t.Errorf("log claims a page that failed; log was:\n%s", out)
+	}
+	if !strings.Contains(out, "heartbeat send") {
+		t.Errorf("log does not report the send failure; log was:\n%s", out)
 	}
 }

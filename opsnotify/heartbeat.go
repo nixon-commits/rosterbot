@@ -115,7 +115,16 @@ func handleHeartbeat(ctx context.Context) error {
 		if err := send1(ctx, markers, a); err != nil {
 			log.Printf("heartbeat send %s%s: %v",
 				logSafe(m.Command), logSafe(opsalert.TenantTag(m.UserID)), err)
+			continue
 		}
+		// A page that worked must leave a line of its own. Without one, this
+		// loop logged the send *error* and the already-reported skip but said
+		// nothing at all on success, so the single invocation that actually
+		// paged was the one invocation with no evidence in CloudWatch — and
+		// the 2026-12-01 outage had to be dated from the marker object's mtime
+		// in S3 instead.
+		log.Printf("heartbeat: alerted %s%s overdue (last run %s)",
+			logSafe(m.Command), logSafe(opsalert.TenantTag(m.UserID)), logSafe(m.AlertToken()))
 	}
 	return nil
 }
