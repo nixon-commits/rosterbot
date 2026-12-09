@@ -250,6 +250,14 @@ func StreakHorizon(scheds []Schedule, now time.Time) time.Time {
 // changes is how often the flag is needed, which was the point — a daily
 // command's six-failure streak is now reported as six rather than as "3+".
 //
+// A Recovered verdict carries it on the same terms, bounded at the OTHER end of
+// the outage: the success that ended it is hist[0] and is why the verdict exists
+// at all, but the success that began it can still sit past the horizon. A weekly
+// job is precisely that shape — the horizon reaches its third consecutive
+// failure and deliberately not the success behind it — so without the flag
+// "recovered after 3 failures" names the slice's depth and reads as the outage's
+// length.
+//
 // It is also set, correctly, for a job whose very first run failed — the streak
 // is one, and one is all that can be proven.
 type Verdict struct {
@@ -326,7 +334,19 @@ func Streak(recs []Record, command, userID string) Verdict {
 		if n == 0 {
 			return none
 		}
-		return Verdict{Kind: Recovered, Command: command, UserID: userID, Streak: n}
+		return Verdict{
+			Kind:    Recovered,
+			Command: command,
+			UserID:  userID,
+			Streak:  n,
+			// Failures all the way to the end of the slice: the success that
+			// ENDED the outage is hist[0] and in hand, but the one that BEGAN
+			// it was never reached, so n is a lower bound exactly as it is
+			// below. A weekly job is the case this is for — StreakHorizon
+			// reaches its third consecutive failure and, by design, not the
+			// success behind it.
+			AtLeast: n == len(hist)-1,
+		}
 	}
 
 	n := leadingFailures(hist)

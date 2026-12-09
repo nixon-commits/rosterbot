@@ -859,6 +859,37 @@ func TestStreak_MarksAWindowCappedStreakAsALowerBound(t *testing.T) {
 	}
 }
 
+// A recovery is a lower bound too, and at the end of the outage the Escalated
+// path cannot see. The success that ENDED it is in hand — it is why the verdict
+// exists — but the one that BEGAN it can sit past the horizon, and a weekly job
+// is exactly that shape: TestStreakHorizon_ReachesAWeeklyJobsEscalation pins
+// that the horizon reaches the third consecutive failure and deliberately not
+// the success behind it. Unmarked, the recovery alert then reports the slice's
+// depth in the voice of a measurement.
+func TestStreak_MarksARecoveryWithNoVisibleStartAsALowerBound(t *testing.T) {
+	const cmd = "recap-site --out dist"
+	// Newest first: this week's success, then every weekly failure the horizon
+	// held, and nothing older.
+	got := Streak(histAt(cmd, "SFFF", outageStart, 7*24*time.Hour), cmd, "")
+	if got.Kind != Recovered || got.Streak != 3 {
+		t.Fatalf("Kind=%v Streak=%d, want Recovered/3", got.Kind, got.Streak)
+	}
+	if !got.AtLeast {
+		t.Error("AtLeast = false, want true: the slice holds no success behind the " +
+			"streak, so three is all that can be proven and the alert must not read as exact")
+	}
+
+	// A streak bounded by a success at BOTH ends is a measurement, and stays one.
+	got = Streak(histAt(cmd, "SFFFS", outageStart, 7*24*time.Hour), cmd, "")
+	if got.Kind != Recovered || got.Streak != 3 {
+		t.Fatalf("Kind=%v Streak=%d, want Recovered/3", got.Kind, got.Streak)
+	}
+	if got.AtLeast {
+		t.Error("AtLeast = true, want false: the success that began this outage is in " +
+			"the slice, so the count is exact")
+	}
+}
+
 // TestStreakHorizon pins the arithmetic the read is bounded by, because the
 // bound it replaced went wrong exactly here: its comment stated a rate
 // ("~26 runs/day") that nothing asserted, and when the real rate reached 68.2
