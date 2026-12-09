@@ -30,8 +30,14 @@ func FormatTask(v Verdict) (title, body string) {
 			spanSuffix(v.Elapsed, v.AtLeast), exitSuffix(v.Failure))
 	case Recovered:
 		title = "Rosterbot: " + job + " recovered"
-		return title, fmt.Sprintf("✅ %s%s recovered after %d %s",
-			v.Command, who, v.Streak, plural(v.Streak, "failure", "failures"))
+		// A lower bound reads as plural whatever the number is: "1+ failure"
+		// asserts the exact count the "+" has just disclaimed.
+		word := plural(v.Streak, "failure", "failures")
+		if v.AtLeast {
+			word = "failures"
+		}
+		return title, fmt.Sprintf("✅ %s%s recovered after %d%s %s",
+			v.Command, who, v.Streak, atLeast(v.AtLeast), word)
 	default:
 		return "", ""
 	}
@@ -116,6 +122,8 @@ func spanSuffix(d time.Duration, atLeastKnown bool) string {
 	return " over " + humanDuration(d) + atLeast(atLeastKnown)
 }
 
+// atLeast marks a number as a lower bound rather than a measurement. Both the
+// still-failing and the recovered message use it; see Verdict.AtLeast for when.
 func atLeast(known bool) string {
 	if known {
 		return "+"
