@@ -615,6 +615,17 @@ func TestHandleTask_LongOutageKeepsReachingThePushChannel(t *testing.T) {
 	start := time.Date(2026, 12, 1, 21, 0, 54, 0, time.UTC)
 	one := 1
 
+	// The replay's instants are absolute and handleTask derives the streak
+	// horizon from now(), so an unfrozen clock makes this test decay rather
+	// than fail: it passed when it was written and started failing exactly
+	// seven days later, once StreakHorizon's floor had marched past the head
+	// of the replay. The early runs' own terminal records then fell outside
+	// the window, terminalRecord stopped finding them, and their verdicts came
+	// out as "no ledger record" crash alerts instead of streak pushes — a
+	// green suite that goes red on a calendar rather than on a commit. Pin the
+	// clock to the end of the replay, where an operator would be reading it.
+	freezeClock(t, start.Add(hours*time.Hour))
+
 	got := capture(t)
 
 	// Newest first, as the real ledger lists. One healthy run before the
