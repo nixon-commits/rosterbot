@@ -239,10 +239,76 @@ func checkSeasonGate(ctx context.Context, cmd *cobra.Command, ft *fantrax.Client
 	if !gated {
 		return nil
 	}
+	if stale := staleLeagueCheck(ctx, win, today); stale != nil {
+		return stale
+	}
 	fmt.Println(line)
 	recordRunOutcome(lineupapi.RunOutcomeOffSeason)
 	cmd.SilenceUsage, cmd.SilenceErrors = true, true
 	return &offSeasonStop{line: line}
+}
+
+// staleLeagueCheck runs only when the gate is about to stop a run as
+// off-season. That stop is exit 0 and pages nobody, which is right for a real
+// off-season and wrong when the configured league is LAST year's: Fantrax
+// gives a renewed league a new id (and every team a new id), so a deployment
+// still pointing at the old league reads last year's season window and stops
+// every in-season job all of the next season, silently (measured 2026-12-12:
+// the 2026 league ...3yrx reports 2026-03-25..2026-09-27, its 2027 renewal
+// ...ny0a reports 2027-03-24..2027-09-26).
+//
+// It returns a plain error (exit 1, so the run fails and pages) when
+// staleLeague says the window belongs to a finished season, and nil
+// otherwise. Only a Fantrax window can be stale: the MLB fallback is already
+// this year's by construction. An MLB fetch failure fails OPEN to the
+// ordinary off-season stop, with one stderr line, because this check is a
+// second opinion on a stop the gate already decided.
+func staleLeagueCheck(ctx context.Context, win seasonWindow, today time.Time) error {
+	if win.Source != "fantrax" {
+		return nil
+	}
+	sched := schedule.NewClient()
+	if !noCache {
+		sched.CacheDir = cacheDir
+	}
+	mlbStart, _, err := sched.SeasonDates(ctx, today.Year())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "season gate: stale-league check skipped (%v)\n", err)
+		return nil
+	}
+	if stale, reason := staleLeague(win, mlbStart, today); stale {
+		return fmt.Errorf("season gate: %s", reason)
+	}
+	return nil
+}
+
+// staleLeague is the pure decision behind staleLeagueCheck: does the
+// configured league's season window belong to a season that is already over,
+// given MLB's opening day for today's calendar year (mlbStart) and today?
+//
+// The gate only asks this when today is OUTSIDE win, so the two cases to tell
+// apart are:
+//   - a real off-season: win is the most recent season and the next one has
+//     not started (2026-12-12 with the 2026 league is correct, not stale);
+//   - a stale config: win is last year's league and this year's season is
+//     due or under way.
+//
+// It returns stale=true with a one-line reason naming the window, today and
+// what to fix (FANTRAX_LEAGUE_ID and FANTRAX_TEAM_ID), else false and "".
+func staleLeague(win seasonWindow, mlbStart, today time.Time) (bool, string) {
+	// The opening-day rule (operator's choice, 2026-12-12): a window that
+	// ended before this year's MLB opener is stale once that opener arrives.
+	// Earlier than that it is still a real off-season, because the
+	// commissioner may not have renewed yet and a page every winter morning
+	// until they do is noise. The cost is accepted: the alarm sounds on
+	// opening day itself, which is why docs/year-rollover.md does the switch
+	// in the winter.
+	if mlbStart.IsZero() || today.Before(mlbStart) || !win.End.Before(mlbStart) {
+		return false, ""
+	}
+	return true, fmt.Sprintf("configured Fantrax league is stale: its season ended %s, but MLB's %d season began %s (today is %s). "+
+		"The league was probably renewed under a new id: update FANTRAX_LEAGUE_ID and FANTRAX_TEAM_ID (docs/year-rollover.md)",
+		win.End.Format("2006-01-02"), mlbStart.Year(), mlbStart.Format("2006-01-02"), today.Format("2006-01-02"))
 }
 
 // exitCodeFor maps a command's returned error to the process exit code: an
