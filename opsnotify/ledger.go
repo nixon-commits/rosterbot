@@ -31,6 +31,12 @@ import (
 // the same depth at today's cadences (opsalert.Horizon and
 // opsalert.StreakHorizon agree on ~16 days for entirely different reasons), and
 // two names for one number invite them to drift apart for no reason.
+//
+// "At today's cadences" is carrying weight in that sentence, and nothing in the
+// compiler holds it up: the depth comes from opsalert.EscalateAt and from
+// infra's maxGap table, in two other modules, and this constant is unexported.
+// TestLedgerCap_CoversTheDeepestHorizonItsCallersAskFor holds it up instead,
+// and fails when either one grows past the cap.
 const ledgerCap = 1500
 
 // fetchConcurrency is how many ledger objects are read at once. Both reads are
