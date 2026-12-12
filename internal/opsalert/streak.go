@@ -90,8 +90,11 @@ const (
 	None Kind = iota
 	// Started is the first failure after a success — the outage begins.
 	Started
-	// Escalated is an outage worth another push: the EscalateAt'th consecutive
-	// failure, and then once per ReEscalateEvery for as long as it keeps running.
+	// Escalated is an outage worth another push. Two rules reach it, whichever
+	// fires first: EscalateAt consecutive failures, or a streak a whole
+	// ReEscalateEvery old that has crossed into a new window. On a cadence
+	// slower than that window the second rule arrives first, so a daily
+	// command's FIRST Escalated is its second failure, below EscalateAt.
 	Escalated
 	// Recovered is the first success after one or more failures.
 	Recovered
@@ -110,13 +113,20 @@ func (k Kind) String() string {
 	}
 }
 
-// EscalateAt is the streak length that earns a second push. Three hourly runs
-// is roughly two hours of the lineup hot path down — past any plausible
-// transient.
+// EscalateAt is the streak length that earns a second push on count alone.
+// Three hourly runs is roughly two hours of the lineup hot path down — past
+// any plausible transient.
 //
 // It is a *count*, which is why it cannot carry the whole job on its own: three
 // runs is two hours for the hourly Lineup job and three days for any of the
 // eleven daily commands. See ReEscalateEvery for the other half.
+//
+// So it is a ceiling on the first push rather than the trigger for it. Any
+// cadence slower than ReEscalateEvery escalates before reaching this count: a
+// daily command does so on its second failure. The wall clock has proven that
+// outage already, where an hourly job needs three runs to prove it. Read this
+// constant as "no slower than the third failure", and Streak's switch as two
+// rules racing rather than one threshold.
 const EscalateAt = 3
 
 // ReEscalateEvery is how often an ongoing streak earns another push. The newest
@@ -369,8 +379,13 @@ func Streak(recs []Record, command, userID string) Verdict {
 }
 
 // reEscalates reports whether the newest failure in streak has carried the
-// outage into a window the failure before it had not reached — the signal that
+// outage into a window the failure before it had not reached. That is what
 // keeps a long outage on the push channel past its first escalation.
+//
+// On a cadence slower than ReEscalateEvery it also supplies that first
+// escalation. A daily command crosses a window on its second failure, and so
+// escalates below EscalateAt — which is the point, because three runs of a
+// daily job is three days.
 //
 // streak is the leading run of FAILED records, newest first, so streak[0] is
 // the failure being judged and the last element is the oldest one still
