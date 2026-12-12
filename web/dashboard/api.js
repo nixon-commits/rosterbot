@@ -72,6 +72,10 @@ export const api = {
   tenantRecovery: (id) =>
     request("POST", `/v1/tenants/${encodeURIComponent(id)}/recovery`, {}),
   tenantDelete: (id) => request("DELETE", `/v1/tenants/${encodeURIComponent(id)}`),
+  // Year rollover (docs/year-rollover.md): release last season's team and
+  // re-run connect so it discovers the renewed league's team.
+  tenantRollover: (id) =>
+    request("POST", `/v1/tenants/${encodeURIComponent(id)}/rollover`, {}),
   // Admin drill-down (rosterbot-f0th): one tenant's full run ledger, one of
   // their runs' detail (log tail, exit code, connect verdict — rosterbot-iymz),
   // and that run's captured output. Scoped by PATH, never a query param — a

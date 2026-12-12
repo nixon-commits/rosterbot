@@ -273,6 +273,70 @@ func Run(t *testing.T, newStore func(t *testing.T) lineupapi.UserStore) {
 		}
 	})
 
+	// The year rollover: a renewed Fantrax league gives every team a new id,
+	// so last season's claim must come off before connect can claim this
+	// season's — and must REALLY come off, or the team stays poisoned.
+	t.Run("ReleaseTeamClearsTheProfileAndFreesTheClaim", func(t *testing.T) {
+		s, alice := seed(t)
+		bob := newUser("bob")
+		if err := s.CreateUser(ctx, bob); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ClaimTeam(ctx, alice.ID, "team-2026"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ReleaseTeam(ctx, alice.ID, "team-2026"); err != nil {
+			t.Fatalf("ReleaseTeam: %v", err)
+		}
+		got, _, _ := s.GetUser(ctx, alice.ID)
+		if got.TeamID != "" {
+			t.Fatalf("TeamID = %q after release, want empty", got.TeamID)
+		}
+		if err := s.ClaimTeam(ctx, bob.ID, "team-2026"); err != nil {
+			t.Fatalf("claiming a released team = %v, want nil — the claim was orphaned", err)
+		}
+		if err := s.ClaimTeam(ctx, alice.ID, "team-2027"); err != nil {
+			t.Fatalf("claiming the new season's team after release: %v", err)
+		}
+	})
+
+	t.Run("ReleaseTeamLeavesAnotherHoldersClaim", func(t *testing.T) {
+		s, alice := seed(t)
+		bob := newUser("bob")
+		if err := s.CreateUser(ctx, bob); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ClaimTeam(ctx, bob.ID, "team-7"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ReleaseTeam(ctx, alice.ID, "team-7"); err != nil {
+			t.Fatalf("releasing a team alice never held = %v, want nil", err)
+		}
+		if err := s.ClaimTeam(ctx, alice.ID, "team-7"); !errors.Is(err, lineupapi.ErrTeamTaken) {
+			t.Fatalf("bob's claim after alice's release = %v, want ErrTeamTaken — "+
+				"one user's release must never free another user's team", err)
+		}
+		got, _, _ := s.GetUser(ctx, bob.ID)
+		if got.TeamID != "team-7" {
+			t.Fatalf("bob TeamID = %q, want team-7", got.TeamID)
+		}
+	})
+
+	t.Run("ReleaseTeamIsIdempotent", func(t *testing.T) {
+		s, alice := seed(t)
+		if err := s.ClaimTeam(ctx, alice.ID, "team-7"); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			if err := s.ReleaseTeam(ctx, alice.ID, "team-7"); err != nil {
+				t.Fatalf("release #%d = %v, want nil", i+1, err)
+			}
+		}
+		if err := s.ReleaseTeam(ctx, "nobody", "team-7"); err != nil {
+			t.Fatalf("release for an absent user = %v, want nil", err)
+		}
+	})
+
 	t.Run("CredentialsRoundTrip", func(t *testing.T) {
 		s, u := seed(t)
 		if got, err := s.Credentials(ctx, u.ID); err != nil || len(got) != 0 {

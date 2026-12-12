@@ -248,6 +248,37 @@ func (s *FileUserStore) ClaimTeam(_ context.Context, id UserID, teamID string) e
 	return writeAtomic(s.claimPath("team", teamID), []byte(id))
 }
 
+func (s *FileUserStore) ReleaseTeam(_ context.Context, id UserID, teamID string) error {
+	if teamID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	u, _, ok, err := s.readProfile(id)
+	if err != nil {
+		return err
+	}
+	if ok && u.TeamID == teamID {
+		u.TeamID = ""
+		data, err := json.Marshal(u)
+		if err != nil {
+			return err
+		}
+		if err := writeAtomic(s.profilePath(id), data); err != nil {
+			return err
+		}
+	}
+	holder, held, err := s.claimHolder("team", teamID)
+	if err != nil || !held || holder != id {
+		return err
+	}
+	if err := os.Remove(s.claimPath("team", teamID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func (s *FileUserStore) Credentials(_ context.Context, id UserID) ([]webauthn.Credential, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

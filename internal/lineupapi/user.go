@@ -263,6 +263,22 @@ type UserStore interface {
 	// credentials actually control it.
 	ClaimTeam(ctx context.Context, id UserID, teamID string) error
 
+	// ReleaseTeam is ClaimTeam's inverse, and the deliberate release that the
+	// reassignment refusals (SetTeam, `user set-team`) point at. It clears the
+	// profile's TeamID when it is teamID, then removes teamID's claim when id
+	// holds it. A claim held by ANOTHER user is left alone, and an absent user
+	// or an already-released team is not an error: the caller's intent (id no
+	// longer holds teamID) is satisfied either way.
+	//
+	// Profile first, claim second, so a failure between the two leaves an
+	// orphaned claim (blocks reuse of a team, and a retry clears it) rather
+	// than a profile naming a team any other user could claim.
+	//
+	// Its caller is the year rollover (RolloverTenant): a renewed Fantrax league
+	// gives every team a new id, so last season's team must be released for
+	// connect to discover this season's.
+	ReleaseTeam(ctx context.Context, id UserID, teamID string) error
+
 	// Credentials returns every passkey registered to this user, in no
 	// guaranteed order.
 	Credentials(ctx context.Context, id UserID) ([]webauthn.Credential, error)

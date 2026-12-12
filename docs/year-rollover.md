@@ -58,7 +58,25 @@ FANTRAX_LEAGUE_ID=<new-id> go run . optimize --dry-run --no-cache
 
 1. Update the `FANTRAX_LEAGUE_ID` and `FANTRAX_TEAM_ID` secrets (`infra/infra.go`, the task `Secrets` map).
 2. Update the local `.env`.
-3. For each tenant, move the stored team to the new team ID and run connect again. See the open item below.
+3. Make sure that new tasks read the new league ID. Connect discovers the team in the league that `FANTRAX_LEAGUE_ID` names when it runs. A rollover before this step finds last season's team again.
+4. On the dashboard Tenants page, click **Roll over** for each tenant (`POST /v1/tenants/{id}/rollover`). See "Tenant rollover" below.
+5. Read each tenant's connect run (the **Runs** button). The verdict must be verified, with the new team ID.
+
+### Tenant rollover
+
+After a renewal, every tenant's stored team is last season's team. Without the rollover, three paths fail:
+
+- Connect checks the stored team against the new league's `MyTeamIDs`, answers `team_not_owned`, and tells the tenant to fix credentials that are correct.
+- A tenant who enters credentials again gets the same result, because the API copies the stored team onto the record that connect checks.
+- **Set team** refuses to move a tenant to a different team.
+
+**Roll over** (`RolloverTenant`, `internal/lineupapi/rollover.go`) does these steps in this order:
+
+1. It sets the connection to `pending` with no team. From this write on, scheduled runs for the tenant are refused, so no run uses last season's team in the new league.
+2. It releases the old team from the profile and from the team claim (`UserStore.ReleaseTeam`).
+3. It starts connect **as the tenant** with the stored credentials. Connect names no team, so it takes the discovery branch and adopts the one team that Fantrax says those credentials control. A tenant who owns several teams gets `ambiguous_team` and chooses.
+
+A tenant who never connected has no stored credentials. The rollover only releases the team, and the tenant's own first connect discovers it. The rollover refuses with 409 while a connect run is in flight.
 
 ### 4. Check after the change
 
@@ -67,6 +85,5 @@ FANTRAX_LEAGUE_ID=<new-id> go run . optimize --dry-run --no-cache
 
 ## Open items found in the rehearsal
 
-- **Tenant team move.** The dashboard "Set team" route refuses to change a tenant's team (`docs/tenant-connect.md`, `ClaimTeam`). Connect checks the stored team against `MyTeamIDs`. After a renewal every stored team ID is last year's ID. Find the supported path to move a tenant to its new team before step 3.3.
 - **Past recap pages.** The recap site reads the deployment league ID. After the change, a rebuild of last season's weeks reads the new league. Decide how last season's pages stay tied to last season's league ID.
 - **Period count.** The 2027 schedule has 26 periods, the 2026 schedule had 25. Run the playoff and GS-budget logic against the new schedule before opening day.
