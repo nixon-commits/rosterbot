@@ -23,9 +23,15 @@ const (
 // json tags mirror internal/lineupapi.RunDetail's wire contract.
 //
 // StartedAt is RFC3339 UTC and is what the heartbeat check reads to answer "when
-// did this job last launch?" — see heartbeat.go. Streak ignores it: a streak is
-// ordering, and the ledger's inverted-timestamp keys already deliver records in
-// order, so parsing a timestamp to re-derive that would only add a failure mode.
+// did this job last launch?" — see heartbeat.go. Streak reads it for exactly one
+// purpose: how long an ongoing streak has been failing, which is what paces
+// re-escalation (see ReEscalateEvery).
+//
+// The streak's *length* still comes from ordering alone. The ledger's
+// inverted-timestamp keys already deliver records in order, and re-deriving that
+// from the timestamps would only add a failure mode. So an unparseable StartedAt
+// cannot corrupt a streak: it costs the time-based pacing and nothing else, and
+// that pacing falls back to counting runs.
 //
 // UserID is which tenant's run this was, and is empty for every record written
 // before per-tenant fan-out. Both decisions in this package key on
@@ -84,7 +90,8 @@ const (
 	None Kind = iota
 	// Started is the first failure after a success — the outage begins.
 	Started
-	// Escalated is the EscalateAt'th consecutive failure — this is not a blip.
+	// Escalated is an outage worth another push: the EscalateAt'th consecutive
+	// failure, and then once per ReEscalateEvery for as long as it keeps running.
 	Escalated
 	// Recovered is the first success after one or more failures.
 	Recovered
@@ -105,18 +112,85 @@ func (k Kind) String() string {
 
 // EscalateAt is the streak length that earns a second push. Three hourly runs
 // is roughly two hours of the lineup hot path down — past any plausible
-// transient. Streak fires on equality, not on >=, so an eleven-failure outage
-// escalates exactly once.
+// transient.
+//
+// It is a *count*, which is why it cannot carry the whole job on its own: three
+// runs is two hours for the hourly Lineup job and three days for any of the
+// eleven daily commands. See ReEscalateEvery for the other half.
 const EscalateAt = 3
+
+// ReEscalateEvery is how often an ongoing streak earns another push. The newest
+// failure re-escalates when it falls in a later ReEscalateEvery window than the
+// failure before it did, once the streak has been running for a whole window.
+//
+// The windows are absolute — fixed six-hour buckets on the wall clock, not an
+// offset from the streak's own first failure — and that is load-bearing. See
+// reEscalateWindow.
+//
+// Six hours, for three reasons.
+//
+// It is longer than every sub-daily cadence infra declares (hourly Lineup and
+// football-offers, six-hourly football-trades), so a broken job cannot page
+// faster than once a window however often it runs. The push rate is bounded by
+// the clock rather than by the run rate, which is what makes repeating safe at
+// all: one broken job costs at most four extra pushes a day whether it runs 24
+// times or once.
+//
+// It is shorter than the daily and weekly cadences, where the opposite problem
+// bites. A daily job needs three days to reach EscalateAt, so the count alone
+// left the eleven daily commands of the 2026-12-01 outage on a single Started
+// apiece for 44 hours. Under a six-hour window every run of a daily job opens a
+// new one, so those commands page once per failure — one push per day of
+// downtime, which is the floor rather than noise.
+//
+// And it matches the heartbeat rule's own cron(15 */6 * * ? *): six hours is
+// already this system's "nobody has looked at this lately" interval, so an
+// operator who sleeps through one push gets the next inside the same day.
+//
+// An ordinary flap is untouched, whatever the wall clock is doing. A streak
+// that has been failing for less than one whole window never re-escalates at
+// all, so five hourly failures inside four hours produce exactly what they
+// produced before — one Started and one Escalated — even when they straddle a
+// bucket boundary.
+//
+// The two bounds together: at most one push per bucket per (command, tenant),
+// and never more than two windows of silence while the job keeps running. The
+// second bound is the loose one, because the first repeat has to wait for both
+// a whole window of outage AND the next boundary after it.
+//
+// One consequence is worth stating, because it looks like a defect and is not.
+// Absolute buckets mean every command in a wide outage re-escalates at roughly
+// the same moment, so eleven dead commands arrive as eleven pushes together
+// rather than scattered through the hour. That is the blast radius made legible:
+// a burst reads as "everything is down", where the same eleven pushes spread at
+// random read as eleven unrelated problems.
+const ReEscalateEvery = 6 * time.Hour
 
 // Verdict is the decision for one (command, tenant). Failure is the record that
 // triggered a Started or Escalated verdict, so the caller can quote its log
 // tail; it is nil for None and Recovered.
+//
+// Elapsed is how long the streak has been failing: its first failure's start to
+// its newest failure's start. It understates the outage by however long the job
+// had been healthy before that first failure, and it is zero whenever the two
+// timestamps cannot be read or the streak is one run long. It exists so a
+// repeated Escalated says something new each time — an identical message every
+// six hours is only marginally harder to ignore than silence.
+//
+// AtLeast marks a verdict whose Streak and Elapsed are LOWER BOUNDS, because
+// recs held no success behind the streak at all. The caller reads a bounded
+// slice of the ledger (opsnotify/ledger.go's ledgerWindow), so a long enough
+// outage fills the whole slice and its true start is simply not in evidence:
+// without this flag the alert would report a five-day outage as two days and
+// read as precise. It is also set, correctly, for a job whose very first run
+// failed — the streak is one, and one is all that can be proven.
 type Verdict struct {
 	Kind    Kind
 	Command string
 	UserID  string
 	Streak  int
+	Elapsed time.Duration
+	AtLeast bool
 	Failure *Record
 }
 
@@ -152,8 +226,12 @@ type Verdict struct {
 // streak (a false Recovered) nor extends one (it is not a failure).
 //
 // The whole decision is derived from the ledger, which is why there is no
-// counter object to keep consistent and no cooldown to tune: streak
-// transitions deduplicate themselves.
+// counter object to keep consistent and no cooldown marker to expire: streak
+// transitions deduplicate themselves, and so does re-escalation. Which window a
+// failure falls in is a function of that failure's own timestamp and the
+// streak's first, so recomputing the same streak always returns the same
+// verdict — the property the task path relies on, since it recomputes from
+// scratch on every ECS stop event.
 func Streak(recs []Record, command, userID string) Verdict {
 	var hist []Record
 	for _, r := range recs {
@@ -184,14 +262,111 @@ func Streak(recs []Record, command, userID string) Verdict {
 	}
 
 	n := leadingFailures(hist)
-	v := Verdict{Command: command, UserID: userID, Streak: n, Failure: &hist[0]}
-	switch n {
-	case 1:
+	streak := hist[:n]
+	v := Verdict{
+		Command: command,
+		UserID:  userID,
+		Streak:  n,
+		Elapsed: streakSpan(streak),
+		AtLeast: n == len(hist), // nothing but failures in the whole slice
+		Failure: &hist[0],
+	}
+	switch {
+	case n == 1:
 		v.Kind = Started
-	case EscalateAt:
+	case n == EscalateAt, reEscalates(streak):
 		v.Kind = Escalated
 	}
 	return v
+}
+
+// reEscalates reports whether the newest failure in streak has carried the
+// outage into a window the failure before it had not reached — the signal that
+// keeps a long outage on the push channel past its first escalation.
+//
+// streak is the leading run of FAILED records, newest first, so streak[0] is
+// the failure being judged and the last element is the oldest one still
+// visible. A one-failure streak has nothing to compare against and never
+// re-escalates; that case is Started.
+//
+// Two conditions, and both are needed. The streak must have been failing for a
+// whole ReEscalateEvery, or a two-failure flap that happened to straddle a
+// bucket boundary would page twice. And the newest failure must sit in a later
+// bucket than the one before it, which is what paces the repeats.
+//
+// With no usable clock the buckets are counted in runs instead: every
+// EscalateAt'th failure opens the next one, which is the rule the first
+// escalation already follows. That fallback is deliberate rather than
+// defensive. Every production record carries a timestamp, because its storage
+// key is derived from one — but silence is the single failure mode this
+// package must not have, so a degraded ledger must not cost the repeat
+// entirely.
+func reEscalates(streak []Record) bool {
+	if len(streak) < 2 {
+		return false
+	}
+	newest, prev := streak[0].Started(), streak[1].Started()
+	if newest.IsZero() || prev.IsZero() {
+		return len(streak)%EscalateAt == 0
+	}
+	if streakSpan(streak) < ReEscalateEvery {
+		return false
+	}
+	return reEscalateWindow(newest).After(reEscalateWindow(prev))
+}
+
+// reEscalateWindow is the absolute ReEscalateEvery bucket a failure falls in.
+//
+// Absolute — derived from the record's own timestamp alone — rather than
+// measured from the streak's first failure, and that is the whole reason this
+// function exists. opsnotify hands Streak a BOUNDED window of the ledger
+// (opsnotify/ledger.go's ledgerWindow, 200 records, measured at under three
+// days), so during a long outage the oldest failure Streak can see slides
+// forward by one run for every run that lands. A window measured from that
+// record stops widening the moment the ledger window saturates, and a frozen
+// window re-escalates either on every single run or never again. "Never again"
+// is the defect this whole change exists to remove, reappearing just past the
+// horizon — the same way a per-run marker key stops working once the run it
+// names falls out of the lookback, which Missed.NeedsAlert documents one file
+// over.
+//
+// A bucket cannot drift, because it is a function of one timestamp. Truncate
+// rather than division: it needs no zero check, and it reads as what it is.
+func reEscalateWindow(t time.Time) time.Time {
+	return t.UTC().Truncate(ReEscalateEvery)
+}
+
+// streakSpan is how long streak has been failing: its oldest READABLE failure's
+// start to its newest failure's start.
+//
+// A record with an unreadable started_at is skipped rather than treated as the
+// epoch, which would report a streak as decades old. Zero when the streak is
+// one run long, when nothing older than its newest record can be read, or when
+// the two are out of order — a negative span would render as a nonsense
+// duration in the alert.
+//
+// Under a saturated ledger window this UNDERSTATES the outage, and both callers
+// are sound with that. The alert says "over 2d" for a five-day outage, which is
+// wrong only in the direction of modesty. And the span gate in reEscalates can
+// only ever be delayed by it, never defeated: a command slow enough for its
+// streak to be truncated has runs far enough apart that the truncated span is
+// itself several windows wide.
+func streakSpan(streak []Record) time.Duration {
+	newest := streak[0].Started()
+	if newest.IsZero() {
+		return 0
+	}
+	for i := len(streak) - 1; i >= 1; i-- {
+		first := streak[i].Started()
+		if first.IsZero() {
+			continue
+		}
+		if !newest.After(first) {
+			return 0
+		}
+		return newest.Sub(first)
+	}
+	return 0
 }
 
 // dropTenantActionableSuccesses removes every tenant-actionable SUCCESS record

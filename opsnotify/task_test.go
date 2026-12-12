@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nixon-commits/rosterbot/internal/opsalert"
 	"github.com/nixon-commits/rosterbot/internal/s3blob/s3blobtest"
@@ -567,5 +568,81 @@ func TestHandleTask_SilentVerdictLeavesTheMarkerUnclaimed(t *testing.T) {
 	}
 	if len(fake.Keys()) != 0 {
 		t.Errorf("wrote markers %v for a silent verdict", fake.Keys())
+	}
+}
+
+// timedRun is run with a start timestamp on it. The clock is what paces
+// re-escalation, and it is what every real ledger record carries — a record's
+// storage key is derived from its started_at.
+func timedRun(id, command, status string, exit int, at time.Time) opsalert.Record {
+	r := run(id, command, status, exit)
+	r.StartedAt = at.Format(time.RFC3339)
+	return r
+}
+
+// TestHandleTask_LongOutageKeepsReachingThePushChannel is the end-to-end half
+// of the re-escalation change. Streak returning Escalated a second time is only
+// worth anything if the Lambda actually sends it, and that turns on the task
+// path's marker being keyed on the stopped task's own id: one marker per run,
+// so each re-escalation carries its own at-most-once identity instead of being
+// suppressed by the first escalation's marker.
+//
+// The replay is the 2026-12-01 outage on the hourly job: 45 failing runs over
+// 44 hours, every one of them a STALE_CLIENT exit. Under the old contract this
+// produced two pushes in the first two hours and then nothing for the
+// remaining 42.
+func TestHandleTask_LongOutageKeepsReachingThePushChannel(t *testing.T) {
+	const hours = 44
+	start := time.Date(2026, 12, 1, 21, 0, 54, 0, time.UTC)
+	one := 1
+
+	got := capture(t)
+
+	// Newest first, as the real ledger lists. One healthy run before the
+	// outage, so the first failure reads as a start rather than as history.
+	recs := []opsalert.Record{
+		timedRun("task00", optimizeCmd, opsalert.StatusSuccess, 0, start.Add(-time.Hour)),
+	}
+
+	var late int
+	for h := 0; h <= hours; h++ {
+		at := start.Add(time.Duration(h) * time.Hour)
+		id := fmt.Sprintf("task%02d", h+1)
+		recs = append([]opsalert.Record{
+			timedRun(id, optimizeCmd, opsalert.StatusFailed, 1, at),
+		}, recs...)
+		fakeLedger(t, recs)
+
+		before := len(*got)
+		detail := ecsDetail(id, "STOPPED", "Essential container in task exited", &one,
+			strings.Fields(optimizeCmd))
+		if err := handleTask(context.Background(), detail); err != nil {
+			t.Fatal(err)
+		}
+		if len(*got) > before && h >= 18 {
+			late++
+		}
+	}
+
+	if len(*got) <= 2 {
+		t.Fatalf("got %d pushes over %dh, want more than 2: %v", len(*got), hours, *got)
+	}
+	// Hour 18 is where the real alert channel went quiet and stayed quiet.
+	if late == 0 {
+		t.Fatalf("no push after hour 18 of a %dh outage \u2014 the measured defect: %v", hours, *got)
+	}
+	// Every push must still be triageable from a lock screen, and the repeats
+	// must say how long it has been going rather than repeating one sentence.
+	var withSpan int
+	for _, m := range *got {
+		if !strings.Contains(m, "STALE_CLIENT") {
+			t.Errorf("push %q lost the cause", m)
+		}
+		if strings.Contains(m, "still failing") && strings.Contains(m, " over ") {
+			withSpan++
+		}
+	}
+	if withSpan == 0 {
+		t.Errorf("no escalation reported the outage's length: %v", *got)
 	}
 }

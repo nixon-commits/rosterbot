@@ -3,6 +3,7 @@ package opsalert
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // MaxCause bounds the log-tail excerpt. notify.SendPushover truncates the whole
@@ -24,7 +25,9 @@ func FormatTask(v Verdict) (title, body string) {
 		body = "❌ " + v.Command + who + exitSuffix(v.Failure)
 	case Escalated:
 		title = "Rosterbot: " + job + " still failing"
-		body = fmt.Sprintf("🔥 %s%s failed %d× in a row%s", v.Command, who, v.Streak, exitSuffix(v.Failure))
+		body = fmt.Sprintf("🔥 %s%s failed %d×%s in a row%s%s",
+			v.Command, who, v.Streak, atLeast(v.AtLeast),
+			spanSuffix(v.Elapsed, v.AtLeast), exitSuffix(v.Failure))
 	case Recovered:
 		title = "Rosterbot: " + job + " recovered"
 		return title, fmt.Sprintf("✅ %s%s recovered after %d %s",
@@ -89,6 +92,35 @@ func JobName(command string) string {
 		return f[0]
 	}
 	return "task"
+}
+
+// spanSuffix renders " over 20h" when the streak's span is known — the one part
+// of a re-escalation that is new information. Streak repeats Escalated every
+// ReEscalateEvery for as long as an outage runs, and a message whose text never
+// changes is the kind an operator learns to swipe away; the count alone does not
+// carry it, because "failed 2× in a row" is a flap on an hourly job and two days
+// down on a daily one.
+//
+// Empty below a minute rather than rendering humanDuration's "<1m", which reads
+// as a bug beside a streak that by definition spans at least two runs.
+//
+// atLeast marks both numbers when the ledger slice held no success behind the
+// streak, so "failed 24×+ in a row over 2d+" says what is actually known: at
+// least that many, for at least that long. See Verdict.AtLeast — an outage
+// that outlives the slice would otherwise be reported at the slice's length and
+// read as exact.
+func spanSuffix(d time.Duration, atLeastKnown bool) string {
+	if d < time.Minute {
+		return ""
+	}
+	return " over " + humanDuration(d) + atLeast(atLeastKnown)
+}
+
+func atLeast(known bool) string {
+	if known {
+		return "+"
+	}
+	return ""
 }
 
 // exitSuffix renders " · exit N" when the record carries an exit code.
