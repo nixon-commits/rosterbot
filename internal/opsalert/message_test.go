@@ -263,3 +263,30 @@ func TestFormatTask_MarksALowerBoundStreak(t *testing.T) {
 		t.Errorf("body = %q, want no + on an exact streak", body)
 	}
 }
+
+// The recovered message marks a lower bound the same way the failing one does,
+// because the same horizon produces it — see Verdict.AtLeast.
+func TestFormatTask_MarksALowerBoundRecovery(t *testing.T) {
+	v := Verdict{Kind: Recovered, Command: "recap-site --out dist", Streak: 3, AtLeast: true}
+	if _, body := FormatTask(v); !strings.Contains(body, "after 3+ failures") {
+		t.Errorf("body = %q, want it to contain %q", body, "after 3+ failures")
+	}
+
+	// A bound of one is still plural: "1+ failure" asserts the exact count the
+	// "+" has just disclaimed.
+	v.Streak = 1
+	if _, body := FormatTask(v); !strings.Contains(body, "after 1+ failures") {
+		t.Errorf("body = %q, want it to contain %q", body, "after 1+ failures")
+	}
+
+	// And an exact recovery carries no mark at all.
+	v = Verdict{Kind: Recovered, Command: "recap-site --out dist", Streak: 3}
+	if _, body := FormatTask(v); strings.Contains(body, "+") {
+		t.Errorf("body = %q, want no lower-bound mark on an exact count", body)
+	}
+	// One failure, exactly known, stays singular.
+	v.Streak = 1
+	if _, body := FormatTask(v); !strings.Contains(body, "after 1 failure") {
+		t.Errorf("body = %q, want it to contain %q", body, "after 1 failure")
+	}
+}

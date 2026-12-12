@@ -1114,13 +1114,20 @@ func NewInfraStack(scope constructs.Construct, id string, props *InfraStackProps
 	// alerting must survive a stack deployed without `-c enableBuild=true`,
 	// and the previous BuildNotify function lived entirely inside that gate.
 	// Timeout is 60s, well above the sibling Lambdas' 10s: before it can decide
-	// whether to alert, the handler reads up to ledgerWindow (200) run-ledger
-	// objects sequentially (opsnotify/ledger.go), and the live ledger already
-	// holds enough entries that every invocation hits the full 200-object walk,
-	// not just a worst case. A timeout here is a *silently missed* alert, not
-	// a slow one — handleTask reads the ledger before sending Pushover, so
-	// EventBridge's retry just re-runs the same slow path. Lambda bills on
-	// duration actually used, so a generous ceiling costs nothing.
+	// whether to alert, the handler reads run-ledger objects back to a time
+	// horizon derived from the maxGap table below. The two callers derive it
+	// differently — the heartbeat takes twice the longest cadence, the streak
+	// takes (EscalateAt-1) of them — and both land on ~16 days at today's
+	// constants, which at the measured 68.2 runs/day is ~1090 objects at one
+	// GetObject each, capped at ledgerCap (1500) and read 32 at a time
+	// (opsnotify/ledger.go). Retuning EscalateAt moves the streak's depth
+	// without touching this comment, so
+	// TestLedgerCap_CoversTheDeepestHorizonItsCallersAskFor fails if it
+	// outgrows the cap. Every invocation hits that walk, not just a worst
+	// case. A timeout here is a *silently missed* alert, not a slow one —
+	// handleTask reads the ledger before sending Pushover, so EventBridge's
+	// retry just re-runs the same slow path. Lambda bills on duration actually
+	// used, so a generous ceiling costs nothing.
 	opsNotifyFn := awscdklambdagoalpha.NewGoFunction(stack, jsii.String("OpsNotify"), &awscdklambdagoalpha.GoFunctionProps{
 		Entry:        jsii.String("../opsnotify"),
 		Bundling:     deterministicGoBundling,

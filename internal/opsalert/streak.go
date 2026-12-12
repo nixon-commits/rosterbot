@@ -90,8 +90,11 @@ const (
 	None Kind = iota
 	// Started is the first failure after a success — the outage begins.
 	Started
-	// Escalated is an outage worth another push: the EscalateAt'th consecutive
-	// failure, and then once per ReEscalateEvery for as long as it keeps running.
+	// Escalated is an outage worth another push. Two rules reach it, whichever
+	// fires first: EscalateAt consecutive failures, or a streak a whole
+	// ReEscalateEvery old that has crossed into a new window. On a cadence
+	// slower than that window the second rule arrives first, so a daily
+	// command's FIRST Escalated is its second failure, below EscalateAt.
 	Escalated
 	// Recovered is the first success after one or more failures.
 	Recovered
@@ -110,13 +113,20 @@ func (k Kind) String() string {
 	}
 }
 
-// EscalateAt is the streak length that earns a second push. Three hourly runs
-// is roughly two hours of the lineup hot path down — past any plausible
-// transient.
+// EscalateAt is the streak length that earns a second push on count alone.
+// Three hourly runs is roughly two hours of the lineup hot path down — past
+// any plausible transient.
 //
 // It is a *count*, which is why it cannot carry the whole job on its own: three
 // runs is two hours for the hourly Lineup job and three days for any of the
 // eleven daily commands. See ReEscalateEvery for the other half.
+//
+// So it is a ceiling on the first push rather than the trigger for it. Any
+// cadence slower than ReEscalateEvery escalates before reaching this count: a
+// daily command does so on its second failure. The wall clock has proven that
+// outage already, where an hourly job needs three runs to prove it. Read this
+// constant as "no slower than the third failure", and Streak's switch as two
+// rules racing rather than one threshold.
 const EscalateAt = 3
 
 // ReEscalateEvery is how often an ongoing streak earns another push. The newest
@@ -166,6 +176,65 @@ const EscalateAt = 3
 // random read as eleven unrelated problems.
 const ReEscalateEvery = 6 * time.Hour
 
+// minStreakSpan floors StreakHorizon when the cadence table is missing, or when
+// it describes only fast jobs.
+//
+// The table reaches this package through the notifier's JOB_SCHEDULES
+// environment variable, and a malformed one is logged and dropped rather than
+// fatal (opsnotify's loadSchedules) precisely so that a typo in the heartbeat's
+// configuration cannot take the failure path down with it. Deriving the
+// streak's horizon from that same table hands part of that coupling back: with
+// no table there is no largest cadence, (EscalateAt-1) x nothing is zero, and a
+// zero-length window is total silence — the one failure mode this package must
+// not have.
+//
+// A week, because eleven of the sixteen declared jobs are daily: it holds seven
+// consecutive daily runs, which covers the six-failure streak the 2026-12-01
+// outage actually produced. It is also, to the day, the history the count
+// window it replaces claimed to give and did not.
+const minStreakSpan = 7 * 24 * time.Hour
+
+// StreakHorizon is how far back a caller must read the ledger for Streak's
+// answer to be sound: EscalateAt consecutive runs of the slowest declared
+// schedule, which is EscalateAt-1 of that schedule's cadence gaps.
+//
+// It is a duration rather than a count of records, like Horizon and for the
+// same underlying reason — a count measures the fleet's traffic, not one
+// command's history — but the question is not the heartbeat's and the
+// arithmetic does not come from the same place, so the two are derived
+// separately even while they agree on a number.
+//
+// The heartbeat needs proof of absence: one run older than the largest cadence
+// plus slack, past which a missing record is evidence rather than a short
+// lookback. Streak needs to reach the last SUCCESS behind a failure streak, and
+// no finite horizon can promise that — an outage is as long as it is. So the
+// bound is set by the most history any verdict can actually consume instead.
+// The ladder tops out at EscalateAt: past it the repeats are paced by the wall
+// clock (see ReEscalateEvery), not by the count, so a fourth, tenth or
+// hundredth visible failure cannot change which message is sent. EscalateAt
+// consecutive runs span EscalateAt-1 cadence gaps, and reading that far back
+// makes every rung reachable for every declared schedule — the two weekly jobs
+// included, whose third consecutive failure sits fourteen days behind the
+// newest and was previously invisible.
+//
+// What this deliberately does NOT reach is the SUCCESS behind that third
+// failure. One more gap would (three times the weekly 8-day MaxGap is 24 days)
+// and it would clear Verdict.AtLeast for a weekly job's first escalation — but
+// at the audited 68.2 runs/day that is ~1640 records, past the cap the Lambda
+// can read inside its 60s ceiling (opsnotify/ledger.go's ledgerCap). A horizon
+// the read cannot honour is the same defect as the count window this replaces:
+// a bound whose justification stopped being true. AtLeast is the honest answer
+// for everything past the horizon, and it stays.
+func StreakHorizon(scheds []Schedule, now time.Time) time.Time {
+	span := minStreakSpan
+	for _, s := range scheds {
+		if h := (EscalateAt - 1) * s.MaxGap(); h > span {
+			span = h
+		}
+	}
+	return now.Add(-span)
+}
+
 // Verdict is the decision for one (command, tenant). Failure is the record that
 // triggered a Started or Escalated verdict, so the caller can quote its log
 // tail; it is nil for None and Recovered.
@@ -178,12 +247,29 @@ const ReEscalateEvery = 6 * time.Hour
 // six hours is only marginally harder to ignore than silence.
 //
 // AtLeast marks a verdict whose Streak and Elapsed are LOWER BOUNDS, because
-// recs held no success behind the streak at all. The caller reads a bounded
-// slice of the ledger (opsnotify/ledger.go's ledgerWindow), so a long enough
-// outage fills the whole slice and its true start is simply not in evidence:
-// without this flag the alert would report a five-day outage as two days and
-// read as precise. It is also set, correctly, for a job whose very first run
-// failed — the streak is one, and one is all that can be proven.
+// recs held no success behind the streak at all. Without this flag the alert
+// would report a five-day outage as two days and read as precise.
+//
+// It survives the move from a count-bounded to a time-bounded read
+// (StreakHorizon), and has to. The read is still bounded — a horizon, and
+// opsnotify's record cap behind it — so an outage longer than the horizon still
+// fills the whole slice with failures and still has no visible start. The
+// horizon is in fact sized to land exactly there for the slowest schedules: a
+// weekly job's third consecutive failure is reachable, the success behind it is
+// one cadence further back, and this flag is what says so. All the new bound
+// changes is how often the flag is needed, which was the point — a daily
+// command's six-failure streak is now reported as six rather than as "3+".
+//
+// A Recovered verdict carries it on the same terms, bounded at the OTHER end of
+// the outage: the success that ended it is hist[0] and is why the verdict exists
+// at all, but the success that began it can still sit past the horizon. A weekly
+// job is precisely that shape — the horizon reaches its third consecutive
+// failure and deliberately not the success behind it — so without the flag
+// "recovered after 3 failures" names the slice's depth and reads as the outage's
+// length.
+//
+// It is also set, correctly, for a job whose very first run failed — the streak
+// is one, and one is all that can be proven.
 type Verdict struct {
 	Kind    Kind
 	Command string
@@ -258,7 +344,19 @@ func Streak(recs []Record, command, userID string) Verdict {
 		if n == 0 {
 			return none
 		}
-		return Verdict{Kind: Recovered, Command: command, UserID: userID, Streak: n}
+		return Verdict{
+			Kind:    Recovered,
+			Command: command,
+			UserID:  userID,
+			Streak:  n,
+			// Failures all the way to the end of the slice: the success that
+			// ENDED the outage is hist[0] and in hand, but the one that BEGAN
+			// it was never reached, so n is a lower bound exactly as it is
+			// below. A weekly job is the case this is for — StreakHorizon
+			// reaches its third consecutive failure and, by design, not the
+			// success behind it.
+			AtLeast: n == len(hist)-1,
+		}
 	}
 
 	n := leadingFailures(hist)
@@ -281,8 +379,13 @@ func Streak(recs []Record, command, userID string) Verdict {
 }
 
 // reEscalates reports whether the newest failure in streak has carried the
-// outage into a window the failure before it had not reached — the signal that
+// outage into a window the failure before it had not reached. That is what
 // keeps a long outage on the push channel past its first escalation.
+//
+// On a cadence slower than ReEscalateEvery it also supplies that first
+// escalation. A daily command crosses a window on its second failure, and so
+// escalates below EscalateAt — which is the point, because three runs of a
+// daily job is three days.
 //
 // streak is the leading run of FAILED records, newest first, so streak[0] is
 // the failure being judged and the last element is the oldest one still
@@ -320,15 +423,19 @@ func reEscalates(streak []Record) bool {
 // Absolute — derived from the record's own timestamp alone — rather than
 // measured from the streak's first failure, and that is the whole reason this
 // function exists. opsnotify hands Streak a BOUNDED window of the ledger
-// (opsnotify/ledger.go's ledgerWindow, 200 records, measured at under three
-// days), so during a long outage the oldest failure Streak can see slides
+// (StreakHorizon, and opsnotify/ledger.go's ledgerCap behind it), so during an
+// outage longer than that window the oldest failure Streak can see slides
 // forward by one run for every run that lands. A window measured from that
-// record stops widening the moment the ledger window saturates, and a frozen
-// window re-escalates either on every single run or never again. "Never again"
-// is the defect this whole change exists to remove, reappearing just past the
-// horizon — the same way a per-run marker key stops working once the run it
-// names falls out of the lookback, which Missed.NeedsAlert documents one file
-// over.
+// record stops widening the moment the slice saturates, and a frozen window
+// re-escalates either on every single run or never again. "Never again" is the
+// defect this whole change exists to remove, reappearing just past the horizon
+// — the same way a per-run marker key stops working once the run it names falls
+// out of the lookback, which Missed.NeedsAlert documents one file over.
+//
+// Widening that window does not retire the argument, which is why this is
+// written against saturation in general rather than against any one bound. The
+// horizon moved from under three days to ~16; a long enough outage still
+// reaches it, and a weekly job reaches it in three runs by design.
 //
 // A bucket cannot drift, because it is a function of one timestamp. Truncate
 // rather than division: it needs no zero check, and it reads as what it is.

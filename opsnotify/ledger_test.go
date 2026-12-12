@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nixon-commits/rosterbot/internal/opsalert"
 	"github.com/nixon-commits/rosterbot/internal/s3blob/s3blobtest"
@@ -231,6 +232,56 @@ func TestIsLedgerRecord(t *testing.T) {
 	} {
 		if got := isLedgerRecord(tc.base); got != tc.want {
 			t.Errorf("isLedgerRecord(%q) = %v, want %v", tc.base, got, tc.want)
+		}
+	}
+}
+
+// ledgerCap is a number with a derivation, and the derivation reaches into two
+// other modules: opsalert's EscalateAt, through StreakHorizon, and the slowest
+// cadence infra declares. Nothing links the three at compile time, so this test
+// is the link.
+//
+// Retune EscalateAt or lengthen the weekly tolerance and the cap stops covering
+// the horizon it was sized for. The read then stops at the cap instead of at
+// the cutoff, which degrades `since` back into the count window this file
+// replaced, and the two weekly jobs stop reaching escalation again. That is the
+// exact defect the time-bounded read exists to remove, and every comment around
+// it would still claim the horizon was honoured. It must not come back quietly.
+func TestLedgerCap_CoversTheDeepestHorizonItsCallersAskFor(t *testing.T) {
+	// The slowest cadence infra declares: infra/infra.go's weeklyGap, 7d plus
+	// 1d of slack. Restated because opsnotify cannot import the CDK module. If
+	// the two ever disagree, this test's premise is wrong rather than its
+	// arithmetic, so change it here when that table changes.
+	const weeklyGap = 8 * 24 * time.Hour
+	// The rate the 2026-12-07 audit measured. This is what turns a duration
+	// into a record count, and it is the number ledgerCap was reasoned from.
+	const runsPerDay = 68.2
+
+	at := time.Date(2026, 12, 7, 11, 0, 0, 0, time.UTC)
+	weekly := []opsalert.Schedule{{
+		Command:       "recap-site --out dist",
+		MaxGapSeconds: int(weeklyGap.Seconds()),
+	}}
+
+	// Both callers, because the cap is one constant for both reads: the
+	// heartbeat takes twice the longest cadence, the streak takes EscalateAt-1
+	// of them, and the cap has to cover whichever is deeper. The empty table is
+	// the failure path, where StreakHorizon falls back to its own floor.
+	for _, tc := range []struct {
+		name    string
+		horizon time.Time
+	}{
+		{"streak, weekly cadence", opsalert.StreakHorizon(weekly, at)},
+		{"streak, no cadence table", opsalert.StreakHorizon(nil, at)},
+		{"heartbeat, weekly cadence", opsalert.Horizon(weekly, at)},
+	} {
+		depth := at.Sub(tc.horizon)
+		need := int(depth.Hours() / 24 * runsPerDay)
+		if need > ledgerCap {
+			t.Errorf("%s: horizon is %s deep, which needs ~%d records at %.1f runs/day, "+
+				"past ledgerCap (%d) — the read would stop at the cap instead of at the "+
+				"cutoff and silently become a count window again",
+				tc.name, depth, need, runsPerDay, ledgerCap)
 		}
 	}
 }
