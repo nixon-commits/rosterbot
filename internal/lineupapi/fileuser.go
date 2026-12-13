@@ -248,6 +248,38 @@ func (s *FileUserStore) ClaimTeam(_ context.Context, id UserID, teamID string) e
 	return writeAtomic(s.claimPath("team", teamID), []byte(id))
 }
 
+func (s *FileUserStore) ClaimFantraxMembership(_ context.Context, id UserID, m Membership) error {
+	if m.Platform != PlatformFantrax || m.LeagueID == "" || m.TeamID == "" {
+		return ErrInvalidMembership
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if holder, ok, err := s.claimHolder("team", m.TeamID); err != nil {
+		return err
+	} else if ok && holder != id {
+		return ErrTeamTaken
+	}
+	u, _, ok, err := s.readProfile(id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrUserConflict
+	}
+	if err := u.UpsertFantraxMembership(m); err != nil {
+		return err
+	}
+	data, err := json.Marshal(u)
+	if err != nil {
+		return err
+	}
+	if err := writeAtomic(s.claimPath("team", m.TeamID), []byte(id)); err != nil {
+		return err
+	}
+	return writeAtomic(s.profilePath(id), data)
+}
+
 func (s *FileUserStore) ReleaseTeam(_ context.Context, id UserID, teamID string) error {
 	if teamID == "" {
 		return nil
@@ -456,7 +488,12 @@ func (s *FileUserStore) DeleteUser(_ context.Context, id UserID) error {
 	// Release the uniqueness claims this user held. Checked against the
 	// holder so a half-written state can never release somebody else's claim.
 	if ok {
-		for _, c := range []struct{ kind, val string }{{"email", u.Email}, {"team", u.TeamID}} {
+		type claim struct{ kind, val string }
+		claims := []claim{{"email", u.Email}}
+		for _, teamID := range u.FantraxTeamIDs() {
+			claims = append(claims, claim{"team", teamID})
+		}
+		for _, c := range claims {
 			if c.val == "" {
 				continue
 			}

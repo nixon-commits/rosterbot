@@ -132,10 +132,11 @@ type User struct {
 	// never typed by the user, and the store enforces one claimant per team.
 	TeamID string `json:"team_id,omitempty"`
 
-	// Memberships holds SLEEPER leagues only. The Fantrax membership is
-	// projected from TeamID by AllMemberships rather than stored here, so the
-	// proven-at-connect team and its ErrTeamTaken uniqueness claim keep exactly
-	// one home. Two copies of the same fact is how they come to disagree.
+	// Memberships holds the Sleeper leagues, and each Fantrax league that
+	// ClaimFantraxMembership added (rosterbot-2d8z.1). The ORIGINAL Fantrax
+	// team is not stored here: AllMemberships projects it from TeamID, so the
+	// proven-at-connect team keeps exactly one home. AllMemberships lists a
+	// team one time if both hold it.
 	//
 	// Absent on every record written before this field existed, which decodes
 	// to nil and renders as "Fantrax only" — the correct answer for all of them.
@@ -262,6 +263,23 @@ type UserStore interface {
 	// later: the invite names the team, but only the connect task can prove the
 	// credentials actually control it.
 	ClaimTeam(ctx context.Context, id UserID, teamID string) error
+
+	// ClaimFantraxMembership binds the team of one more Fantrax league to a
+	// user and records the league on the profile. It fails with ErrTeamTaken if
+	// another user holds the team, ErrInvalidMembership if m is not a complete
+	// Fantrax membership, and ErrUserConflict if the user does not exist.
+	//
+	// It uses the SAME team claim as ClaimTeam, so a team has one holder
+	// whichever method claimed it. It does not change User.TeamID: that field
+	// is the original league's team, and a second league must not move it.
+	//
+	// The claim is written before the profile, as in ClaimTeam. A failure
+	// between the two leaves a claim that only this user can take again, so
+	// the same call is safe to repeat. What a repeated call keeps is decided
+	// by User.UpsertFantraxMembership.
+	//
+	// It does not release the claim of a team that a membership had before.
+	ClaimFantraxMembership(ctx context.Context, id UserID, m Membership) error
 
 	// ReleaseTeam is ClaimTeam's inverse, and the deliberate release that the
 	// reassignment refusals (SetTeam, `user set-team`) point at. It clears the

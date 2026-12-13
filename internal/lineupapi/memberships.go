@@ -115,7 +115,16 @@ func (cfg Config) handleAddMembership(w http.ResponseWriter, r *http.Request) {
 		// Checked after the duplicate scan so that re-adding a league already
 		// on a full account still reports the duplicate, which is the answer
 		// that tells the caller what to do about it.
-		if len(u.Memberships) >= maxMemberships {
+		//
+		// Only the leagues of this platform count. A Fantrax league that the
+		// connect flow added must not use the limit for Sleeper leagues.
+		count := 0
+		for _, m := range u.Memberships {
+			if m.Platform == body.Platform {
+				count++
+			}
+		}
+		if count >= maxMemberships {
 			return errTooMany
 		}
 		u.Memberships = append(u.Memberships, Membership{

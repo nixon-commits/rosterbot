@@ -273,6 +273,110 @@ func Run(t *testing.T, newStore func(t *testing.T) lineupapi.UserStore) {
 		}
 	})
 
+	// A second Fantrax league is a second team. It must hold its own claim,
+	// and it must not move the original team.
+	t.Run("ClaimFantraxMembershipStoresTheLeagueAndLeavesTeamID", func(t *testing.T) {
+		s, alice := seed(t)
+		if err := s.ClaimTeam(ctx, alice.ID, "team-1"); err != nil {
+			t.Fatal(err)
+		}
+		m := lineupapi.Membership{Platform: lineupapi.PlatformFantrax, LeagueID: "lg-2", TeamID: "team-2", DisplayName: "Two"}
+		if err := s.ClaimFantraxMembership(ctx, alice.ID, m); err != nil {
+			t.Fatalf("ClaimFantraxMembership: %v", err)
+		}
+		got, _, _ := s.GetUser(ctx, alice.ID)
+		if got.TeamID != "team-1" {
+			t.Fatalf("TeamID = %q, want team-1 — a second league must not move the original team", got.TeamID)
+		}
+		if len(got.Memberships) != 1 {
+			t.Fatalf("Memberships = %+v, want one", got.Memberships)
+		}
+		gm := got.Memberships[0]
+		if gm.Platform != lineupapi.PlatformFantrax || gm.LeagueID != "lg-2" || gm.TeamID != "team-2" || gm.DisplayName != "Two" {
+			t.Fatalf("stored membership = %+v", gm)
+		}
+		if gm.AutoApply {
+			t.Error("AutoApply must default false for a new league — the bot must not write to it until the user opts in")
+		}
+	})
+
+	t.Run("ClaimFantraxMembershipSharesTheTeamClaimWithClaimTeam", func(t *testing.T) {
+		s, alice := seed(t)
+		bob := newUser("bob")
+		if err := s.CreateUser(ctx, bob); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ClaimTeam(ctx, bob.ID, "team-7"); err != nil {
+			t.Fatal(err)
+		}
+		m := lineupapi.Membership{Platform: lineupapi.PlatformFantrax, LeagueID: "lg-2", TeamID: "team-7"}
+		if err := s.ClaimFantraxMembership(ctx, alice.ID, m); !errors.Is(err, lineupapi.ErrTeamTaken) {
+			t.Fatalf("membership on a team bob holds = %v, want ErrTeamTaken", err)
+		}
+		got, _, _ := s.GetUser(ctx, alice.ID)
+		if len(got.Memberships) != 0 {
+			t.Fatalf("a refused claim stored a membership: %+v", got.Memberships)
+		}
+		m.TeamID = "team-9"
+		if err := s.ClaimFantraxMembership(ctx, alice.ID, m); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ClaimTeam(ctx, bob.ID, "team-9"); !errors.Is(err, lineupapi.ErrTeamTaken) {
+			t.Fatalf("ClaimTeam on a team alice holds through a membership = %v, want ErrTeamTaken", err)
+		}
+	})
+
+	t.Run("ClaimFantraxMembershipAgainKeepsTheUsersConsent", func(t *testing.T) {
+		s, alice := seed(t)
+		m := lineupapi.Membership{Platform: lineupapi.PlatformFantrax, LeagueID: "lg-2", TeamID: "team-2", DisplayName: "Old"}
+		if err := s.ClaimFantraxMembership(ctx, alice.ID, m); err != nil {
+			t.Fatal(err)
+		}
+		got, _, _ := s.GetUser(ctx, alice.ID)
+		got.Memberships[0].AutoApply = true
+		if err := s.PutUser(ctx, got); err != nil {
+			t.Fatal(err)
+		}
+		m.DisplayName = "New"
+		if err := s.ClaimFantraxMembership(ctx, alice.ID, m); err != nil {
+			t.Fatalf("second claim of own league: %v", err)
+		}
+		got, _, _ = s.GetUser(ctx, alice.ID)
+		if len(got.Memberships) != 1 || !got.Memberships[0].AutoApply || got.Memberships[0].DisplayName != "New" {
+			t.Fatalf("after reconnect = %+v, want one membership, auto_apply kept, name New", got.Memberships)
+		}
+	})
+
+	t.Run("ClaimFantraxMembershipRefusesBadInputAndUnknownUser", func(t *testing.T) {
+		s, alice := seed(t)
+		bad := lineupapi.Membership{Platform: lineupapi.PlatformSleeper, LeagueID: "l", TeamID: "t"}
+		if err := s.ClaimFantraxMembership(ctx, alice.ID, bad); !errors.Is(err, lineupapi.ErrInvalidMembership) {
+			t.Fatalf("sleeper membership = %v, want ErrInvalidMembership", err)
+		}
+		ok := lineupapi.Membership{Platform: lineupapi.PlatformFantrax, LeagueID: "l", TeamID: "t"}
+		if err := s.ClaimFantraxMembership(ctx, "nobody", ok); !errors.Is(err, lineupapi.ErrUserConflict) {
+			t.Fatalf("unknown user = %v, want ErrUserConflict", err)
+		}
+	})
+
+	t.Run("DeleteUserReleasesEveryMembershipTeamClaim", func(t *testing.T) {
+		s, alice := seed(t)
+		bob := newUser("bob")
+		if err := s.CreateUser(ctx, bob); err != nil {
+			t.Fatal(err)
+		}
+		m := lineupapi.Membership{Platform: lineupapi.PlatformFantrax, LeagueID: "lg-2", TeamID: "team-2"}
+		if err := s.ClaimFantraxMembership(ctx, alice.ID, m); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DeleteUser(ctx, alice.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ClaimTeam(ctx, bob.ID, "team-2"); err != nil {
+			t.Fatalf("claim after the holder was deleted = %v, want nil — a delete that keeps the claim poisons the team", err)
+		}
+	})
+
 	// The year rollover: a renewed Fantrax league gives every team a new id,
 	// so last season's claim must come off before connect can claim this
 	// season's — and must REALLY come off, or the team stays poisoned.
