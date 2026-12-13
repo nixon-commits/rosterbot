@@ -331,6 +331,52 @@ func (st *Store) ClaimTeam(ctx context.Context, id lineupapi.UserID, teamID stri
 	return lineupapi.ErrUserConflict
 }
 
+// ReleaseTeam clears the profile's team, then deletes the team pointer if id
+// holds it (see lineupapi.UserStore.ReleaseTeam for the order). The profile
+// update re-reads and re-applies on a lost optimistic-lock race, bounded like
+// ClaimTeam's; the pointer is read then deleted, the same check-then-delete
+// DeleteUser uses for its claims.
+func (st *Store) ReleaseTeam(ctx context.Context, id lineupapi.UserID, teamID string) error {
+	if teamID == "" {
+		return nil
+	}
+	cleared := false
+	for attempt := 0; attempt < 5 && !cleared; attempt++ {
+		u, ok, err := st.GetUser(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !ok || u.TeamID != teamID {
+			cleared = true
+			break
+		}
+		u.TeamID = ""
+		err = st.PutUser(ctx, u)
+		if err == nil {
+			cleared = true
+		} else if !errors.Is(err, lineupapi.ErrUserConflict) {
+			return err
+		}
+	}
+	if !cleared {
+		return lineupapi.ErrUserConflict
+	}
+
+	got, err := st.api.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: aws.String(st.table), Key: st.key(teamPK(teamID), pointerSK),
+	})
+	if err != nil {
+		return err
+	}
+	if got.Item == nil || strAttr(got.Item["uid"]) != string(id) {
+		return nil
+	}
+	_, err = st.api.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName: aws.String(st.table), Key: st.key(teamPK(teamID), pointerSK),
+	})
+	return err
+}
+
 func (st *Store) Credentials(ctx context.Context, id lineupapi.UserID) ([]webauthn.Credential, error) {
 	out, err := st.api.Query(ctx, &dynamodb.QueryInput{
 		TableName:              aws.String(st.table),

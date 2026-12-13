@@ -308,6 +308,25 @@ function actionsCell(t, root, parked) {
   });
   td.append(teamBtn);
 
+  // The year rollover: Set team refuses to MOVE a tenant, and a renewed
+  // Fantrax league gives every team a new id, so this is the one move that is
+  // always right. It names no team — connect re-runs on the stored
+  // credentials and discovers the new league's team from Fantrax itself.
+  const rolloverBtn = el("button", null, "Roll over");
+  rolloverBtn.addEventListener("click", async () => {
+    const name = t.display_name || t.email || String(t.id);
+    if (!window.confirm(
+      `Roll ${name} over to the new season? Their current team ` +
+      `(${t.team_id || "none"}) is released and connect re-runs to find their ` +
+      `team in the league FANTRAX_LEAGUE_ID now names. Their scheduled jobs ` +
+      `stop until it finishes. Do this only after the league id is updated.`)) return;
+    try {
+      await api.tenantRollover(t.id);
+      rerender();
+    } catch (err) { fail(err); }
+  });
+  td.append(rolloverBtn);
+
   // Runs is the admin drill-down (rosterbot-f0th): the bounded summary in the
   // Runs cell answers "is something failing"; this answers "show me". It
   // reuses runs.js's own row/output shapes, just fetched from the tenant-
