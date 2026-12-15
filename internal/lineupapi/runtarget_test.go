@@ -1,8 +1,11 @@
 package lineupapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -248,6 +251,26 @@ func TestRolloverKeepsTheUsersConsent(t *testing.T) {
 		}
 		if got := u.OriginalAutoApply(); got != on {
 			t.Errorf("consent %v became %v at the rollover", on, got)
+		}
+	}
+}
+
+// The settings page, the admin page and the run path must show one value. The
+// two stored values differ here only to show which one a route reads.
+func TestRoutesShowTheConsentThatTheRunPathReads(t *testing.T) {
+	users := NewFileUserStore(t.TempDir())
+	if err := users.CreateUser(context.Background(), &User{ID: "op", Role: RoleAdmin, Status: UserActive,
+		TeamID: origTeam, AutoApply: true, Memberships: []Membership{{Platform: PlatformFantrax,
+			LeagueID: origLeague, TeamID: origTeam, ConsentRecorded: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	secret := []byte("s")
+	h := Handler(Config{Users: users, Enrollments: users, SessionSecret: secret, WebAuthn: testWebAuthn(t)})
+	for _, path := range []string{"/v1/me", "/v1/tenants"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, signedReq(t, secret, http.MethodGet, path, "op", 0))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"auto_apply":false`) {
+			t.Errorf("%s = %d %s, want auto_apply false", path, rec.Code, rec.Body)
 		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -145,5 +146,21 @@ func TestNoScheduleNamesALeague(t *testing.T) {
 	}
 	if optimizeCmd.Flags().Lookup("league") != nil {
 		t.Error("optimize has a league flag; its value would change the command string")
+	}
+}
+
+// Every Fantrax command gets the guard from initApp, before it opens a store.
+func TestInitApp_RefusesAnotherLeague(t *testing.T) {
+	for k, v := range map[string]string{"FANTRAX_USERNAME": "u", "FANTRAX_PASSWORD": "p",
+		"FANTRAX_TEAM_ID": "tm", "IDENTITY_TABLE": "", "STATE_BUCKET": ""} {
+		t.Setenv(k, v)
+	}
+	selectLeague(t, "league-2")
+	prev := activeCommand
+	activeCommand = recapCmd
+	t.Cleanup(func() { activeCommand = prev })
+	_, _, err := initApp(nil)
+	if err == nil || !strings.Contains(err.Error(), "original league only") {
+		t.Errorf("initApp for recap = %v, want the league refusal", err)
 	}
 }
