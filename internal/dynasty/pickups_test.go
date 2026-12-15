@@ -89,6 +89,7 @@ func TestDetectRoleChanges_IsDeterministicallyOrdered(t *testing.T) {
 	// of the three below, so all three are new starters; the guard needs the
 	// flag true on both sides, which an empty snapshot would not carry.
 	prev := snapOf(t0, SnapPlayer{ID: "z", Name: "Zed", Team: "B", Position: "WR", DepthChartOrder: 2})
+	prev.Positions = []string{"QB", "WR"}
 	cur := snapOf(t1,
 		SnapPlayer{ID: "b", Name: "Bob", Team: "A", Position: "WR", DepthChartOrder: 1},
 		SnapPlayer{ID: "a", Name: "Al", Team: "A", Position: "WR", DepthChartOrder: 1},
@@ -123,6 +124,64 @@ func TestDetectRoleChanges_SilentWithoutDepthDataOnBothSides(t *testing.T) {
 	cur.HasDepthData = false
 	if got := DetectRoleChanges(prev, cur, nil, pickupBundle(), "sf_dynasty"); got != nil {
 		t.Errorf("cur without depth data must yield nil, got %+v", got)
+	}
+}
+
+// A league that adds a K slot widens the capture's position union, so every
+// kicker is absent from the prior capture because it did not look, not because
+// he was unlisted. Reading that absence as a change floods the league with
+// every #1 kicker at once (rosterbot-34g6).
+func TestDetectRoleChanges_SkipsAPositionThePriorCaptureDidNotCover(t *testing.T) {
+	cur := snapOf(t1,
+		SnapPlayer{ID: "kick", Name: "New Slot", Team: "SEA", Position: "K", DepthChartOrder: 1},
+		SnapPlayer{ID: "signed", Name: "Just Signed", Team: "CAR", Position: "RB", DepthChartOrder: 1},
+	)
+	lock := SnapPlayer{ID: "lock", Name: "Drew Lock", Team: "SEA", Position: "QB", DepthChartOrder: 1}
+	back := SnapPlayer{ID: "back", Name: "Some Back", Team: "SEA", Position: "RB", DepthChartOrder: 2}
+
+	recorded := snapOf(t0, lock) // no RB on file, but RB was covered
+	recorded.Positions = []string{"QB", "RB"}
+	// A capture written before Positions existed: its players' own positions
+	// are the only evidence of what it covered.
+	legacy := snapOf(t0, lock, back)
+
+	for name, prev := range map[string]PlayerSnapshot{"recorded set": recorded, "no recorded set": legacy} {
+		got := DetectRoleChanges(prev, cur, nil, nil, "sf_dynasty")
+		if len(got) != 1 || got[0].PlayerID != "signed" {
+			t.Errorf("%s: got %+v, want only the covered RB", name, got)
+		}
+		n, positions := UncoveredStarters(prev, cur)
+		if n != 1 || len(positions) != 1 || positions[0] != "K" {
+			t.Errorf("%s: UncoveredStarters = %d %v, want 1 [K] (the skip must be countable, or it reads as a quiet day)", name, n, positions)
+		}
+	}
+
+	covered := recorded
+	covered.Positions = []string{"K", "QB", "RB"}
+	if got := DetectRoleChanges(covered, cur, nil, nil, "sf_dynasty"); len(got) != 2 {
+		t.Errorf("a covered K who appears is a real change: %+v", got)
+	}
+	if n, _ := UncoveredStarters(covered, cur); n != 0 {
+		t.Errorf("UncoveredStarters = %d, want 0", n)
+	}
+}
+
+// The first diff after the capture began to match fantasy positions reads a
+// baseline that matched on position alone. A fullback (position FB, fantasy
+// position RB) is absent from it although it held running backs; that absence
+// is the old filter's, not news.
+func TestDetectRoleChanges_OldBaselineDidNotCoverAFantasyPositionMatch(t *testing.T) {
+	back := SnapPlayer{ID: "back", Name: "Some Back", Team: "SEA", Position: "RB", DepthChartOrder: 2}
+	cur := snapOf(t1, back, SnapPlayer{ID: "fb", Name: "Full Back", Team: "SEA", Position: "FB", FantasyPositions: []string{"RB"}, DepthChartOrder: 1})
+
+	if got := DetectRoleChanges(snapOf(t0, back), cur, nil, nil, "sf_dynasty"); len(got) != 0 {
+		t.Errorf("a baseline with no recorded set matched on position alone: %+v", got)
+	}
+	recorded := snapOf(t0, back)
+	recorded.Positions = []string{"RB"}
+	got := DetectRoleChanges(recorded, cur, nil, nil, "sf_dynasty")
+	if len(got) != 1 || len(got[0].FantasyPositions) != 1 || got[0].FantasyPositions[0] != "RB" {
+		t.Errorf("a recorded set covers him, and the change carries his fantasy positions: %+v", got)
 	}
 }
 

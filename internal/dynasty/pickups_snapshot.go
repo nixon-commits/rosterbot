@@ -1,6 +1,7 @@
 package dynasty
 
 import (
+	"sort"
 	"strings"
 	"time"
 
@@ -14,11 +15,15 @@ import (
 // position filter; the archive is NoBackfill: Sleeper keeps no depth-chart
 // history).
 type SnapPlayer struct {
-	ID                 string `json:"id"`
-	Name               string `json:"name"`
-	Team               string `json:"team"`
-	Position           string `json:"position"`
-	DepthChartPosition string `json:"depth_chart_position,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Team     string `json:"team"`
+	Position string `json:"position"`
+	// FantasyPositions are the roster-slot positions Sleeper files the player
+	// under (a CB is a DB, a fullback an RB). Omitted when it only repeats
+	// Position, because every archived row is kept forever.
+	FantasyPositions   []string `json:"fantasy_positions,omitempty"`
+	DepthChartPosition string   `json:"depth_chart_position,omitempty"`
 	// DepthChartOrder is 0 when Sleeper listed no slot (its JSON null); the
 	// detector treats 0 as "unlisted", distinct from 2+.
 	DepthChartOrder int    `json:"depth_chart_order,omitempty"`
@@ -34,6 +39,88 @@ type PlayerSnapshot struct {
 	CapturedAt   time.Time             `json:"captured_at"`
 	Players      map[string]SnapPlayer `json:"players"`
 	HasDepthData bool                  `json:"has_depth_data"`
+	// Positions is the sorted position set the capture was filtered to. It is
+	// what tells "this player was not on a club" apart from "this capture did
+	// not look at his position": the set is the union of every discovered
+	// league's slots, so it widens when a league is added. A capture written
+	// before 2026-12-15 carries none; see covers.
+	Positions []string `json:"positions,omitempty"`
+}
+
+// covers reports whether this capture would have held p had p been on a club,
+// which is what makes p's ABSENCE evidence. A position outside the capture's
+// filter was never looked at, so an absence there says nothing.
+//
+// A capture written before Positions was recorded is judged on the positions
+// its own players carry, against p's Position ALONE: the builds that wrote
+// those captures filtered on that field and ignored fantasy positions, so a
+// cornerback or a fullback was never in one whatever his fantasy position. The
+// inferred set differs from the real one only for a position nobody on any
+// club played, and errs toward "not covered": one missed first diff, never a
+// flood.
+func (s PlayerSnapshot) covers(p SnapPlayer) bool {
+	if len(s.Positions) == 0 {
+		for _, q := range s.Players {
+			if q.Position == p.Position {
+				return true
+			}
+		}
+		return false
+	}
+	set := make(map[string]bool, len(s.Positions))
+	for _, pos := range s.Positions {
+		set[pos] = true
+	}
+	return p.EligibleAt(set)
+}
+
+// EligibleAt reports whether a roster slot for any of positions accepts p.
+func (p SnapPlayer) EligibleAt(positions map[string]bool) bool {
+	return eligibleAt(p.Position, p.FantasyPositions, positions)
+}
+
+// EligibleAt reports whether a roster slot for any of positions accepts r.
+func (r RoleChange) EligibleAt(positions map[string]bool) bool {
+	return eligibleAt(r.Position, r.FantasyPositions, positions)
+}
+
+// eligibleAt is the ONE position test the capture filter, the coverage check
+// and the per-league filters share. Sleeper's position for a defender is the
+// football one (DE, DT, CB, S) while a roster slot names the fantasy group
+// (DL, LB, DB), which is only in fantasy_positions (rosterbot-8vz7). Position
+// is tested too, because the feed leaves the list empty for some players.
+func eligibleAt(position string, fantasy []string, positions map[string]bool) bool {
+	if positions[position] {
+		return true
+	}
+	for _, f := range fantasy {
+		if positions[f] {
+			return true
+		}
+	}
+	return false
+}
+
+// distinctFantasyPositions is the list as SnapPlayer stores it: nil when it
+// only repeats position.
+func distinctFantasyPositions(position string, fantasy []string) []string {
+	if len(fantasy) == 1 && fantasy[0] == position {
+		return nil
+	}
+	return fantasy
+}
+
+// sortedPositions is the set's members in order, so an unchanged set archives
+// as unchanged bytes.
+func sortedPositions(set map[string]bool) []string {
+	var out []string
+	for p, in := range set {
+		if in {
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // slotPositions expands a Sleeper roster slot into the positions it accepts.
@@ -71,12 +158,17 @@ func RosterablePositions(leagues []sleeper.League) map[string]bool {
 }
 
 // BuildPlayerSnapshot filters the dump to players on an NFL club at a
-// rosterable position and flattens the nullable depth-chart order. Sets
-// HasDepthData to true when at least one included player has DepthChartOrder > 0.
+// rosterable position (by position or fantasy position, see eligibleAt) and flattens the nullable depth-chart order. Sets
+// HasDepthData to true when at least one included player has DepthChartOrder > 0,
+// and records the position set the capture was filtered to.
 func BuildPlayerSnapshot(now time.Time, players map[string]sleeper.Player, positions map[string]bool) PlayerSnapshot {
-	snap := PlayerSnapshot{CapturedAt: now.UTC(), Players: make(map[string]SnapPlayer, len(players)/4)}
+	snap := PlayerSnapshot{
+		CapturedAt: now.UTC(),
+		Players:    make(map[string]SnapPlayer, len(players)/4),
+		Positions:  sortedPositions(positions),
+	}
 	for id, p := range players {
-		if p.Team == "" || !positions[p.Position] {
+		if p.Team == "" || !eligibleAt(p.Position, p.FantasyPositions, positions) {
 			continue
 		}
 		order := 0
@@ -88,6 +180,7 @@ func BuildPlayerSnapshot(now time.Time, players map[string]sleeper.Player, posit
 		}
 		snap.Players[id] = SnapPlayer{
 			ID: id, Name: PlayerDisplayName(p), Team: p.Team, Position: p.Position,
+			FantasyPositions:   distinctFantasyPositions(p.Position, p.FantasyPositions),
 			DepthChartPosition: p.DepthChartPosition, DepthChartOrder: order,
 			InjuryStatus: p.InjuryStatus, Status: p.Status,
 		}

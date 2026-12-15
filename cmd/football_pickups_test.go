@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -101,12 +102,86 @@ func TestAlertPickups_FailedSendMarksNothing(t *testing.T) {
 	}
 }
 
-func TestAlertPickups_NilMarkersStillSends(t *testing.T) {
+// manyPickupItems is n items of which a digest holds only the first dozen or
+// so, each with a unique line.
+func manyPickupItems(n int) []dynasty.PickupItem {
+	var out []dynasty.PickupItem
+	for i := 0; i < n; i++ {
+		id := fmt.Sprintf("p%02d", i)
+		out = append(out, dynasty.PickupItem{Kind: "drop", Key: "drop-t-" + id, PlayerID: id, Line: id + strings.Repeat("x", 57), Value: 100 - i, Priced: true})
+	}
+	return out
+}
+
+// With dedup broken, the next run cannot tell what this one sent: it would
+// lead with the same head, and the tail would hold the pointer forever
+// without ever being sent (rosterbot-cmgm). So the run that meets the failure
+// sends the whole list itself, in as many digests as it takes, and leaves no
+// tail. Every way the store can fail is covered; a partial write failure too,
+// since one lost marker already makes the next run repeat.
+func TestAlertPickups_BrokenMarkerStoreSendsTheWholeTailNow(t *testing.T) {
+	boom := errors.New("throttled")
+	oneBad := newMemBlob()
+	oneBad.failKey = "L1-drop-t-p03"
+	for name, markers := range map[string]lineupapi.BlobStore{
+		"no store":          nil,
+		"every write":       &memBlob{objs: map[string][]byte{}, publishErr: boom},
+		"every read":        &memBlob{objs: map[string][]byte{}, getErr: boom},
+		"one write of many": oneBad,
+	} {
+		t.Run(name, func(t *testing.T) {
+			in, sent := pickupAlertFixture(t)
+			in.markers, in.items = markers, manyPickupItems(40)
+			res := alertPickups(context.Background(), in)
+			if res.Tail != 0 || res.SendFailed != 0 {
+				t.Errorf("res=%+v, want no tail: a tail would hold the pointer", res)
+			}
+			if res.Sent < 2 || res.Sent != len(*sent) || res.New != 40 {
+				t.Errorf("res=%+v with %d send(s), want several digests", res, len(*sent))
+			}
+			all := strings.Join(*sent, "\n")
+			for _, it := range in.items {
+				if n := strings.Count(all, it.Line); n != 1 {
+					t.Errorf("%s delivered %d time(s), want exactly 1", it.Key, n)
+				}
+			}
+			if !shouldAdvancePointer(res, nil) {
+				t.Error("everything was delivered, so the pointer must advance")
+			}
+		})
+	}
+}
+
+// A send that fails part-way through the extra digests is a failed send like
+// any other: what is left stays outstanding and holds the pointer.
+func TestAlertPickups_BrokenMarkerStoreThenAFailedSendStillHolds(t *testing.T) {
+	in, _ := pickupAlertFixture(t)
+	in.markers, in.items = nil, manyPickupItems(40)
+	sends := 0
+	in.send = func(string, string) error {
+		if sends++; sends == 2 {
+			return errors.New("apns down")
+		}
+		return nil
+	}
+	res := alertPickups(context.Background(), in)
+	if sends != 2 || res.Sent != 1 || res.SendFailed != 1 || res.Tail == 0 || res.Tail >= 40 {
+		t.Errorf("sends=%d res=%+v, want to stop at the failed send with the rest outstanding", sends, res)
+	}
+	if shouldAdvancePointer(res, nil) {
+		t.Error("a failed send must hold the pointer")
+	}
+}
+
+// An unshowable item must not stop the extra digests: the items behind it are
+// sent in the same run.
+func TestAlertPickups_BrokenMarkerStoreSendsPastAnUnshowableHead(t *testing.T) {
 	in, sent := pickupAlertFixture(t)
 	in.markers = nil
-	alertPickups(context.Background(), in)
-	if len(*sent) != 1 {
-		t.Errorf("sent = %d", len(*sent))
+	in.items = append([]dynasty.PickupItem{{Kind: "drop", Key: "drop-huge", PlayerID: "huge", Line: strings.Repeat("x", 1100), Value: 100, Priced: true}}, pickupItemsFixture()...)
+	res := alertPickups(context.Background(), in)
+	if res.Sent != 1 || res.Tail != 0 || len(*sent) != 1 || !strings.Contains((*sent)[0], "Drew Lock") {
+		t.Errorf("res=%+v sent=%v", res, *sent)
 	}
 }
 
@@ -260,27 +335,21 @@ func TestCoverageLine_PrintsTheZeroCase(t *testing.T) {
 
 func TestShouldAdvancePointer(t *testing.T) {
 	cases := []struct {
-		name      string
-		total     pickupRunResult
-		failed    []string
-		markersOK bool
-		want      bool
+		name   string
+		total  pickupRunResult
+		failed []string
+		want   bool
 	}{
-		{"clean run advances", pickupRunResult{New: 4, Sent: 2}, nil, true, true},
-		{"a quiet run advances", pickupRunResult{}, nil, true, true},
-		{"a failed league holds", pickupRunResult{Sent: 1}, []string{"Bravo"}, true, false},
-		{"an unsent tail holds", pickupRunResult{New: 29, Sent: 1, Tail: 11}, nil, true, false},
-		{"a failed send holds", pickupRunResult{New: 2, SendFailed: 1, Tail: 2}, nil, true, false},
-		{"a failed send alone holds", pickupRunResult{SendFailed: 1}, nil, true, false},
-		// No marker store: dedup is off, so holding for a tail could only
-		// repeat the same digest forever. The tail is abandoned instead.
-		{"an unsent tail without a marker store advances", pickupRunResult{New: 29, Sent: 1, Tail: 11}, nil, false, true},
-		{"a failed league without a marker store still holds", pickupRunResult{Sent: 1}, []string{"Bravo"}, false, false},
-		{"a failed send without a marker store still holds", pickupRunResult{New: 2, SendFailed: 1, Tail: 2}, nil, false, false},
+		{"clean run advances", pickupRunResult{New: 4, Sent: 2}, nil, true},
+		{"a quiet run advances", pickupRunResult{}, nil, true},
+		{"a failed league holds", pickupRunResult{Sent: 1}, []string{"Bravo"}, false},
+		{"an unsent tail holds", pickupRunResult{New: 29, Sent: 1, Tail: 11}, nil, false},
+		{"a failed send holds", pickupRunResult{New: 2, SendFailed: 1, Tail: 2}, nil, false},
+		{"a failed send alone holds", pickupRunResult{SendFailed: 1}, nil, false},
 	}
 	for _, c := range cases {
-		if got := shouldAdvancePointer(c.total, c.failed, c.markersOK); got != c.want {
-			t.Errorf("%s: shouldAdvancePointer(%+v, %v, %v) = %v, want %v", c.name, c.total, c.failed, c.markersOK, got, c.want)
+		if got := shouldAdvancePointer(c.total, c.failed); got != c.want {
+			t.Errorf("%s: shouldAdvancePointer(%+v, %v) = %v, want %v", c.name, c.total, c.failed, got, c.want)
 		}
 	}
 }
@@ -289,13 +358,18 @@ func TestShouldAdvancePointer(t *testing.T) {
 // writes and counts them.
 type memBlob struct {
 	objs       map[string][]byte
+	getErr     error
 	publishErr error
+	failKey    string // the one key whose writes fail
 	publishes  int
 }
 
 func newMemBlob() *memBlob { return &memBlob{objs: map[string][]byte{}} }
 
 func (m *memBlob) Get(_ context.Context, key string) ([]byte, bool, error) {
+	if m.getErr != nil {
+		return nil, false, m.getErr
+	}
 	b, ok := m.objs[key]
 	return b, ok, nil
 }
@@ -304,6 +378,9 @@ func (m *memBlob) Publish(key string, data []byte) error {
 	m.publishes++
 	if m.publishErr != nil {
 		return m.publishErr
+	}
+	if key != "" && key == m.failKey {
+		return errors.New("one write throttled")
 	}
 	m.objs[key] = data
 	return nil
@@ -379,7 +456,6 @@ func TestFinishPickupRun(t *testing.T) {
 		dryRun       bool
 		total        pickupRunResult
 		failed       []string
-		markersOK    bool
 		archiveErr   error
 		publishErr   error
 		wantErr      string // substring; "" means no error
@@ -388,23 +464,18 @@ func TestFinishPickupRun(t *testing.T) {
 		wantOut      []string
 		notOut       []string
 	}{
-		{name: "held: archive written, pointer unchanged", total: pickupRunResult{New: 29, Sent: 1, Tail: 11}, markersOK: true,
+		{name: "held: archive written, pointer unchanged", total: pickupRunResult{New: 29, Sent: 1, Tail: 11},
 			wantArchived: true, wantPointer: "prev", wantOut: []string{"pointer HELD at 2026-09-30", "11 unsent item(s)"}, notOut: []string{"pointer advanced"}},
-		{name: "failed league holds", total: pickupRunResult{Sent: 1}, failed: []string{"Bravo"}, markersOK: true,
+		{name: "failed league holds", total: pickupRunResult{Sent: 1}, failed: []string{"Bravo"},
 			wantArchived: true, wantPointer: "prev", wantOut: []string{"pointer HELD", "1 failed league(s)"}},
-		{name: "advance: both written", total: pickupRunResult{New: 4, Sent: 2}, markersOK: true,
+		{name: "advance: both written", total: pickupRunResult{New: 4, Sent: 2},
 			wantArchived: true, wantPointer: "cur", wantOut: []string{"pointer advanced to 2026-10-01"}, notOut: []string{"HELD"}},
-		{name: "dry-run: neither written", dryRun: true, total: pickupRunResult{New: 4, Sent: 2}, markersOK: true,
+		{name: "dry-run: neither written", dryRun: true, total: pickupRunResult{New: 4, Sent: 2},
 			wantArchived: false, wantPointer: "prev", wantOut: []string{"dry-run", "not archived, pointer not moved"}, notOut: []string{"pointer advanced", "HELD"}},
-		{name: "archive failure: pointer unchanged and the error surfaced", total: pickupRunResult{New: 4, Sent: 2}, markersOK: true,
+		{name: "archive failure: pointer unchanged and the error surfaced", total: pickupRunResult{New: 4, Sent: 2},
 			archiveErr: errors.New("s3 down"), wantErr: "archive sleeper-players: s3 down", wantArchived: false, wantPointer: "prev", notOut: []string{"pointer advanced"}},
-		{name: "pointer write failure: archive written and the error surfaced", total: pickupRunResult{New: 4, Sent: 2}, markersOK: true,
+		{name: "pointer write failure: archive written and the error surfaced", total: pickupRunResult{New: 4, Sent: 2},
 			publishErr: errors.New("throttled"), wantErr: "save snapshot pointer: throttled", wantArchived: true, wantPointer: "prev", notOut: []string{"pointer advanced"}},
-		{name: "no marker store: tail abandoned loudly, pointer advances", total: pickupRunResult{New: 29, Sent: 1, Tail: 11}, markersOK: false,
-			wantArchived: true, wantPointer: "cur",
-			wantOut: []string{"pointer advanced", "marker store unavailable: 11 unsent item(s) abandoned, pointer not held for them"}, notOut: []string{"HELD"}},
-		{name: "no marker store but a failed send: still held, nothing abandoned", total: pickupRunResult{New: 2, SendFailed: 1, Tail: 2}, markersOK: false,
-			wantArchived: true, wantPointer: "prev", wantOut: []string{"pointer HELD"}, notOut: []string{"abandoned"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -413,7 +484,7 @@ func TestFinishPickupRun(t *testing.T) {
 			arch := &memArchive{err: c.archiveErr}
 			var providerCalls int
 			var out bytes.Buffer
-			err := finishPickupRun(&out, c.dryRun, now, cur, prev, c.total, c.failed, c.markersOK, snap, arch.provider(&providerCalls))
+			err := finishPickupRun(&out, c.dryRun, now, cur, prev, c.total, c.failed, snap, arch.provider(&providerCalls))
 			if c.wantErr == "" && err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -449,7 +520,7 @@ func TestFinishPickupRun(t *testing.T) {
 
 func TestFinishPickupRun_AnArchiveWriterThatCannotBeBuiltFailsTheRunAndHoldsThePointer(t *testing.T) {
 	prev, cur, snap := finishFixture(t)
-	err := finishPickupRun(io.Discard, false, cur.CapturedAt, cur, prev, pickupRunResult{}, nil, true, snap,
+	err := finishPickupRun(io.Discard, false, cur.CapturedAt, cur, prev, pickupRunResult{}, nil, snap,
 		func() (archive.Writer, error) { return archive.Writer{}, errors.New("no bucket") })
 	if err == nil || !strings.Contains(err.Error(), "init archive writer: no bucket") {
 		t.Fatalf("err = %v", err)
@@ -465,7 +536,7 @@ func TestWriteFirstBaseline(t *testing.T) {
 	t.Run("dry-run prints its own line INSTEAD of claiming a write", func(t *testing.T) {
 		snap, arch := newMemBlob(), &memArchive{}
 		var out bytes.Buffer
-		if err := writeFirstBaseline(&out, true, cur.CapturedAt, cur, snap, arch.provider(nil)); err != nil {
+		if err := writeFirstBaseline(&out, true, "no prior capture", cur.CapturedAt, cur, snap, arch.provider(nil)); err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(out.String(), "wrote baseline") || !strings.Contains(out.String(), "(dry-run)") || !strings.Contains(out.String(), "not written") {
@@ -478,7 +549,7 @@ func TestWriteFirstBaseline(t *testing.T) {
 	t.Run("a real run writes both and then says so", func(t *testing.T) {
 		snap, arch := newMemBlob(), &memArchive{}
 		var out bytes.Buffer
-		if err := writeFirstBaseline(&out, false, cur.CapturedAt, cur, snap, arch.provider(nil)); err != nil {
+		if err := writeFirstBaseline(&out, false, "no prior capture", cur.CapturedAt, cur, snap, arch.provider(nil)); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(out.String(), "wrote baseline of 1 players") || len(arch.dirs) != 1 || snap.publishes != 1 {
@@ -488,13 +559,61 @@ func TestWriteFirstBaseline(t *testing.T) {
 	t.Run("a failed write never claims success", func(t *testing.T) {
 		snap, arch := newMemBlob(), &memArchive{err: errors.New("s3 down")}
 		var out bytes.Buffer
-		if err := writeFirstBaseline(&out, false, cur.CapturedAt, cur, snap, arch.provider(nil)); err == nil {
+		if err := writeFirstBaseline(&out, false, "no prior capture", cur.CapturedAt, cur, snap, arch.provider(nil)); err == nil {
 			t.Fatal("want the archive error")
 		}
 		if strings.Contains(out.String(), "wrote baseline") || snap.publishes != 0 {
 			t.Errorf("out=%q publishes=%d", out.String(), snap.publishes)
 		}
 	})
+}
+
+// A baseline older than maxBaselineAge (the off-season, a long outage) is last
+// season's depth chart: diffing against it would report every starter who
+// moved since. It is treated as a first run (rosterbot-34g6).
+func TestStartFromBaseline(t *testing.T) {
+	now := time.Date(2026, 10, 15, 15, 15, 0, 0, time.UTC)
+	cases := []struct {
+		name     string
+		found    bool
+		age      time.Duration
+		dryRun   bool
+		wantDone bool
+		wantOut  []string
+	}{
+		{"no prior capture", false, 0, false, true, []string{"no prior capture", "wrote baseline", "alerted nothing"}},
+		{"yesterday's capture is diffed", true, 24 * time.Hour, false, false, nil},
+		{"exactly the limit is diffed", true, 14 * 24 * time.Hour, false, false, nil},
+		{"past the limit starts over and says why", true, 14*24*time.Hour + time.Minute, false, true, []string{"2026-10-01", "older than 14 days", "wrote baseline", "alerted nothing"}},
+		{"past the limit under dry-run writes nothing", true, 100 * 24 * time.Hour, true, true, []string{"(dry-run)", "older than 14 days", "not written"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			prev := dynasty.PlayerSnapshot{CapturedAt: now.Add(-c.age)}
+			cur := dynasty.PlayerSnapshot{CapturedAt: now}
+			snap, arch := newMemBlob(), &memArchive{}
+			var out bytes.Buffer
+			done, err := startFromBaseline(&out, c.dryRun, now, cur, prev, c.found, snap, arch.provider(nil))
+			if err != nil || done != c.wantDone {
+				t.Fatalf("done=%v err=%v, want done=%v", done, err, c.wantDone)
+			}
+			wantWrites := 0
+			if c.wantDone && !c.dryRun {
+				wantWrites = 1
+			}
+			if snap.publishes != wantWrites || len(arch.dirs) != wantWrites {
+				t.Errorf("publishes=%d partitions=%v, want %d of each", snap.publishes, arch.dirs, wantWrites)
+			}
+			for _, w := range c.wantOut {
+				if !strings.Contains(out.String(), w) {
+					t.Errorf("output missing %q: %q", w, out.String())
+				}
+			}
+			if !c.wantDone && out.Len() != 0 {
+				t.Errorf("a usable baseline prints nothing here: %q", out.String())
+			}
+		})
+	}
 }
 
 // The run's verdict names every cause, and is nil only when nothing went
@@ -568,6 +687,10 @@ func TestFilterRolesByPosition(t *testing.T) {
 	got := filterRolesByPosition(roles, map[string]bool{"QB": true, "TE": true})
 	if len(got) != 2 || got[0].PlayerID != "qb" || got[1].PlayerID != "te" {
 		t.Errorf("got %+v, want qb and te in order", got)
+	}
+	defenders := []dynasty.RoleChange{{PlayerID: "cb", Position: "CB", FantasyPositions: []string{"DB"}}, {PlayerID: "de", Position: "DE", FantasyPositions: []string{"DL"}}}
+	if got := filterRolesByPosition(defenders, map[string]bool{"DB": true}); len(got) != 1 || got[0].PlayerID != "cb" {
+		t.Errorf("a league with a DB slot keeps the cornerback only: %+v", got)
 	}
 	if got := filterRolesByPosition(roles, nil); len(got) != 0 {
 		t.Errorf("no rosterable positions must keep nothing: %+v", got)
@@ -673,5 +796,66 @@ func TestPollPickups_EmptyRosterLeagueIsSkippedAndSaid(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Startup") || !strings.Contains(out.String(), "skipped") {
 		t.Errorf("the skip must be said, naming the league; got %q", out.String())
+	}
+}
+
+// The capture is the union of every league's positions, so a count over all of
+// it reports another league's kickers as this league's free agents.
+func TestCountUnrostered_CountsOnlyTheLeaguesOwnPositions(t *testing.T) {
+	snap := dynasty.PlayerSnapshot{Players: map[string]dynasty.SnapPlayer{
+		"qb1": {ID: "qb1", Position: "QB"}, "qb2": {ID: "qb2", Position: "QB"},
+		"k1": {ID: "k1", Position: "K"},
+		"cb": {ID: "cb", Position: "CB", FantasyPositions: []string{"DB"}},
+	}}
+	rostered := map[string]bool{"qb1": true}
+	if got := countUnrostered(snap, rostered, map[string]bool{"QB": true}); got != 1 {
+		t.Errorf("QB-only league = %d, want 1", got)
+	}
+	if got := countUnrostered(snap, rostered, map[string]bool{"QB": true, "K": true, "DB": true}); got != 3 {
+		t.Errorf("QB/K/DB league = %d, want 3", got)
+	}
+}
+
+// fakeDump serves a distinguishable dump per method.
+type fakeDump struct {
+	freshErr, cachedErr error
+	cachedCalls         int
+}
+
+func (f *fakeDump) PlayersNFLFresh(context.Context) (map[string]sleeper.Player, error) {
+	return map[string]sleeper.Player{"fresh": {}}, f.freshErr
+}
+
+func (f *fakeDump) PlayersNFL(context.Context) (map[string]sleeper.Player, error) {
+	f.cachedCalls++
+	return map[string]sleeper.Player{"cached": {}}, f.cachedErr
+}
+
+// The capture reads today's depth charts, not the dump football-offers cached
+// up to 24 hours ago (rosterbot-t6xk). A failed fresh read falls back to that
+// copy: a day late is better than a lost NoBackfill archive day.
+func TestLoadPickupPlayers(t *testing.T) {
+	down := errors.New("sleeper down")
+	for _, c := range []struct {
+		name        string
+		src         fakeDump
+		want        string // the dump served; "" means an error
+		cachedCalls int
+	}{
+		{"fresh dump", fakeDump{}, "fresh", 0},
+		{"fresh fails, cached copy serves", fakeDump{freshErr: down}, "cached", 1},
+		{"both fail", fakeDump{freshErr: down, cachedErr: down}, "", 1},
+	} {
+		got, err := loadPickupPlayers(context.Background(), &c.src)
+		if c.want == "" {
+			if !errors.Is(err, down) {
+				t.Errorf("%s: err = %v, want the failure", c.name, err)
+			}
+		} else if _, ok := got[c.want]; err != nil || !ok {
+			t.Errorf("%s: got %v err=%v, want the %s dump", c.name, got, err, c.want)
+		}
+		if c.src.cachedCalls != c.cachedCalls {
+			t.Errorf("%s: cached reads = %d, want %d", c.name, c.src.cachedCalls, c.cachedCalls)
+		}
 	}
 }

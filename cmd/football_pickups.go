@@ -38,13 +38,16 @@ ranked digest per league, sent only when non-empty:
 Public data only: no token. Dedup is one marker per event under
 football/pickups/ (check -> send -> mark); --dry-run sends nothing, marks
 nothing, archives nothing and leaves the snapshot pointer untouched. The
-first run writes a baseline and alerts nothing.
+first run writes a baseline and alerts nothing, and so does a run whose prior
+capture is more than 14 days old (the off-season), which prints the reason.
 
 The snapshot pointer is the diff baseline, so it advances only after a run
 that fully delivered: a failed league, a failed send, or a digest that could
 not carry every new item holds it, and the next run re-detects the same events
 against the same baseline (the dedup markers keep what was already sent
-quiet). The daily archive partition is written either way.
+quiet). When the marker store is unavailable or failing, dedup cannot do that,
+so the run sends every item at once in several digests and leaves nothing to
+hold for. The daily archive partition is written either way.
 
 The run exits non-zero, after every league has been processed, when a league
 failed to load, a digest send failed, or the archive or pointer write failed,
@@ -79,7 +82,7 @@ func runFootballPickups(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	players, err := sc.PlayersNFL(ctx)
+	players, err := loadPickupPlayers(ctx, sc)
 	if err != nil {
 		return fmt.Errorf("sleeper players: %w", err)
 	}
@@ -110,14 +113,18 @@ func runFootballPickups(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("load prior snapshot: %w", err)
 	}
 	archiveWriter := stores.ArchiveWriter
-	if !found {
-		return writeFirstBaseline(os.Stdout, dryRun, now, cur, snapStore, archiveWriter)
+	if done, err := startFromBaseline(os.Stdout, dryRun, now, cur, prev, found, snapStore, archiveWriter); done || err != nil {
+		return err
+	}
+
+	if n, positions := dynasty.UncoveredStarters(prev, cur); n > 0 {
+		fmt.Printf("football-pickups: %d depth-chart starter(s) at %s not judged: the prior capture did not cover the position\n", n, strings.Join(positions, ","))
 	}
 
 	// Soft: a marker store we cannot build disables dedup, not the digest.
 	markers, err := stores.FootballPickupMarkers()
 	if err != nil {
-		warn("football-pickups: init markers: %v (dedup is off this run; an unsent tail will not hold the pointer)", err)
+		warn("football-pickups: init markers: %v (dedup is off this run; each league sends every item now)", err)
 		markers = nil
 	}
 
@@ -134,14 +141,14 @@ func runFootballPickups(cmd *cobra.Command, args []string) error {
 			})
 			res.Roles, res.Drops, res.Chops = det.roles, det.drops, det.chops
 			printPickupCoverage(os.Stdout, lc.League.Name, prev.CapturedAt, prev.HasDepthData, cur.HasDepthData,
-				len(cur.Players), len(cur.Players)-countRostered(cur, in.rostered), res)
+				len(cur.Players), countUnrostered(cur, in.rostered, dynasty.RosterablePositions([]sleeper.League{lc.League})), res)
 			return res
 		}, os.Stdout)
 
 	// The persist error is remembered, not returned here: every league has
 	// already alerted, and the run's verdict is composed once at the end from
 	// every cause (pickupRunError).
-	persistErr := finishPickupRun(os.Stdout, dryRun, now, cur, prev, total, failed, markers != nil, snapStore, archiveWriter)
+	persistErr := finishPickupRun(os.Stdout, dryRun, now, cur, prev, total, failed, snapStore, archiveWriter)
 	fmt.Printf("football-pickups: %d league(s), prev=%s, %d role, %d drops, %d chops, %d new, %d digest(s) sent\n",
 		len(leagues), prev.CapturedAt.Format("2006-01-02"), total.Roles, total.Drops, total.Chops, total.New, total.Sent)
 	return pickupRunError(len(leagues), failed, total.SendFailed, persistErr)
@@ -176,24 +183,73 @@ func pickupRunError(leagues int, failed []string, sendFailed int, persistErr err
 	return fmt.Errorf("football-pickups: %s", strings.Join(causes, "; "))
 }
 
+// pickupPlayerSource is the two ways to read the player dump;
+// *sleeper.Client satisfies it.
+type pickupPlayerSource interface {
+	PlayersNFLFresh(ctx context.Context) (map[string]sleeper.Player, error)
+	PlayersNFL(ctx context.Context) (map[string]sleeper.Player, error)
+}
+
+// loadPickupPlayers reads the dump this run captures, fresh from Sleeper. The
+// shared cache holds a copy for 24 hours and football-offers refreshes it on
+// its own hourly clock, so a capture built from it usually carried depth
+// charts about a day old, and a role change reached the digest up to a day
+// late (rosterbot-t6xk).
+//
+// A failed fresh read falls back to that copy with a warning. The fetch is now
+// a daily certainty rather than a cache miss, so failing the run on it would
+// trade a day's latency for a lost archive day, and the archive has no
+// backfill.
+func loadPickupPlayers(ctx context.Context, src pickupPlayerSource) (map[string]sleeper.Player, error) {
+	players, err := src.PlayersNFLFresh(ctx)
+	if err == nil {
+		return players, nil
+	}
+	warn("football-pickups: fresh player dump: %v (using the shared copy, up to 24h old)", err)
+	return src.PlayersNFL(ctx)
+}
+
 // archiveWriterFunc yields the Daily Archive writer. It is a function rather
 // than a value so a dry-run never builds one, and so a test can inject an
 // in-memory store (the caller passes statestore.FromEnv().ArchiveWriter).
 type archiveWriterFunc func() (archive.Writer, error)
 
-// writeFirstBaseline handles the run with no prior capture: write the
-// baseline (archive, then pointer) and alert nothing. The claim is printed
+// maxBaselineAge is the oldest capture a run may diff against. discoverLeagues
+// stops an off-season run before any capture, so the pointer ages until the
+// leagues roll over, and the first run afterwards would otherwise diff against
+// last season's depth charts and report every starter who moved since
+// (rosterbot-34g6). Fourteen days clears any missed-run or held-pointer gap
+// that still describes the same depth charts.
+const maxBaselineAge = 14 * 24 * time.Hour
+
+// startFromBaseline handles a run with no USABLE prior capture: none exists,
+// or it is older than maxBaselineAge. Both write a baseline, alert nothing and
+// say why, and done tells the caller to stop. A usable capture returns false
+// and prints nothing.
+func startFromBaseline(out io.Writer, dryRun bool, now time.Time, cur, prev dynasty.PlayerSnapshot, found bool, snapStore lineupapi.BlobStore, archiveWriter archiveWriterFunc) (done bool, err error) {
+	if !found {
+		return true, writeFirstBaseline(out, dryRun, "no prior capture", now, cur, snapStore, archiveWriter)
+	}
+	if now.Sub(prev.CapturedAt) > maxBaselineAge {
+		reason := fmt.Sprintf("the prior capture (%s) is older than %d days", prev.CapturedAt.Format("2006-01-02"), int(maxBaselineAge.Hours()/24))
+		return true, writeFirstBaseline(out, dryRun, reason, now, cur, snapStore, archiveWriter)
+	}
+	return false, nil
+}
+
+// writeFirstBaseline handles the run with no usable prior capture (reason says
+// why): write the baseline (archive, then pointer) and alert nothing. The claim is printed
 // only after the write has landed, and a dry-run prints its own line INSTEAD
 // of the claim, so the output never says a baseline was written that was not.
-func writeFirstBaseline(out io.Writer, dryRun bool, now time.Time, cur dynasty.PlayerSnapshot, snapStore lineupapi.BlobStore, archiveWriter archiveWriterFunc) error {
+func writeFirstBaseline(out io.Writer, dryRun bool, reason string, now time.Time, cur dynasty.PlayerSnapshot, snapStore lineupapi.BlobStore, archiveWriter archiveWriterFunc) error {
 	if dryRun {
-		fmt.Fprintf(out, "football-pickups (dry-run): no prior capture; baseline of %d players not written, alerted nothing\n", len(cur.Players))
+		fmt.Fprintf(out, "football-pickups (dry-run): %s; baseline of %d players not written, alerted nothing\n", reason, len(cur.Players))
 		return nil
 	}
 	if err := persistPickupSnapshot(now, cur, snapStore, archiveWriter, true); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "football-pickups: no prior capture; wrote baseline of %d players and alerted nothing\n", len(cur.Players))
+	fmt.Fprintf(out, "football-pickups: %s; wrote baseline of %d players and alerted nothing\n", reason, len(cur.Players))
 	return nil
 }
 
@@ -205,13 +261,13 @@ func writeFirstBaseline(out io.Writer, dryRun bool, now time.Time, cur dynasty.P
 //
 // A dry-run writes and moves nothing. Otherwise the daily archive partition is
 // written regardless, and latest.json moves only when shouldAdvancePointer
-// allows it. markersOK is false when the marker store could not be built.
-func finishPickupRun(out io.Writer, dryRun bool, now time.Time, cur, prev dynasty.PlayerSnapshot, total pickupRunResult, failed []string, markersOK bool, snapStore lineupapi.BlobStore, archiveWriter archiveWriterFunc) error {
+// allows it.
+func finishPickupRun(out io.Writer, dryRun bool, now time.Time, cur, prev dynasty.PlayerSnapshot, total pickupRunResult, failed []string, snapStore lineupapi.BlobStore, archiveWriter archiveWriterFunc) error {
 	if dryRun {
 		fmt.Fprintln(out, "football-pickups (dry-run): snapshot not archived, pointer not moved")
 		return nil
 	}
-	advance := shouldAdvancePointer(total, failed, markersOK)
+	advance := shouldAdvancePointer(total, failed)
 	persistErr := persistPickupSnapshot(now, cur, snapStore, archiveWriter, advance)
 	switch {
 	case persistErr != nil:
@@ -222,9 +278,6 @@ func finishPickupRun(out io.Writer, dryRun bool, now time.Time, cur, prev dynast
 		warn("football-pickups: %v (next run diffs against the prior capture)", persistErr)
 	case advance:
 		fmt.Fprintf(out, "football-pickups: pointer advanced to %s\n", cur.CapturedAt.Format("2006-01-02"))
-		if !markersOK && total.Tail > 0 {
-			fmt.Fprintf(out, "football-pickups: marker store unavailable: %d unsent item(s) abandoned, pointer not held for them\n", total.Tail)
-		}
 	}
 	if !advance {
 		fmt.Fprintf(out, "football-pickups: pointer HELD at %s: %d failed league(s), %d unsent item(s), %d failed send(s)\n",
@@ -245,22 +298,15 @@ func finishPickupRun(out io.Writer, dryRun bool, now time.Time, cur, prev dynast
 // digest left items out (the tail would be lost), or when a send failed
 // (everything it carried would be). Holding keeps the window open: the next
 // run re-detects the same events against the same baseline, and the dedup
-// markers keep whatever was already sent quiet. The hold is bounded -- a
-// digest carries at least one item per run, so the tail shrinks by `shown`
-// each time -- and an unhealthy hold shows up as the snapshot pointer's age
-// on the Infra page.
+// markers keep whatever was already sent quiet.
 //
-// One exception: with no marker store (markersOK false) dedup is off, so every
-// item reads fresh on every run and a held pointer could only repeat the same
-// top digest forever without ever reaching the tail. An unsent tail therefore
-// does NOT hold the pointer then (the caller prints the abandoned count). A
-// failed league or a failed send still holds: those retries are real work, not
-// repetition.
-func shouldAdvancePointer(total pickupRunResult, failed []string, markersOK bool) bool {
-	if len(failed) > 0 || total.SendFailed > 0 {
-		return false
-	}
-	return total.Tail == 0 || !markersOK
+// A hold for a tail is bounded: a tail exists only when every marker call for
+// that league succeeded (alertPickups sends everything at once otherwise), so
+// the next run skips what went out and the tail shrinks by at least one item.
+// Any hold, whatever its cause, ends at maxBaselineAge, and an unhealthy one
+// shows up before that as the snapshot pointer's age on the Infra page.
+func shouldAdvancePointer(total pickupRunResult, failed []string) bool {
+	return len(failed) == 0 && total.SendFailed == 0 && total.Tail == 0
 }
 
 // persistPickupSnapshot archives today's capture (history, NoBackfill) and,
@@ -397,17 +443,21 @@ func detectLeaguePickups(prev, cur dynasty.PlayerSnapshot, lc leagueContext, in 
 func filterRolesByPosition(roles []dynasty.RoleChange, positions map[string]bool) []dynasty.RoleChange {
 	var out []dynasty.RoleChange
 	for _, r := range roles {
-		if positions[r.Position] {
+		if r.EligibleAt(positions) {
 			out = append(out, r)
 		}
 	}
 	return out
 }
 
-func countRostered(snap dynasty.PlayerSnapshot, rostered map[string]bool) int {
+// countUnrostered counts the captured players at a position the league can
+// roster who are on none of its rosters. positions is the league's OWN set:
+// the capture is the union of every league's, so counting all of it would
+// report another league's kickers as this league's free agents.
+func countUnrostered(snap dynasty.PlayerSnapshot, rostered, positions map[string]bool) int {
 	n := 0
-	for id := range snap.Players {
-		if rostered[id] {
+	for id, p := range snap.Players {
+		if !rostered[id] && p.EligibleAt(positions) {
 			n++
 		}
 	}
@@ -456,6 +506,8 @@ func pollPickups(ctx context.Context, leagues []leagueContext, load pickupLoader
 
 // printPickupCoverage is the unconditional per-league line, zero case
 // included: without it a quiet league and a blind diff look identical.
+// players is the whole capture (every league's positions); unrostered is over
+// this league's own (countUnrostered).
 //
 // depth=<prev>/<cur> is what separates "no role changes" from "the role
 // detector did not run": DetectRoleChanges is silent when either capture
@@ -484,20 +536,61 @@ type pickupAlertInputs struct {
 	out     io.Writer
 }
 
-// alertPickups sends ONE digest per league carrying only the items with no
+// countingMarkers counts the marker store's failures. alertmarker swallows
+// them by design (a failure costs a duplicate, never an alert), but this job
+// must know: its tail waits for a later run, and waiting only works when that
+// run can read what this one sent.
+type countingMarkers struct {
+	lineupapi.BlobStore
+	failures int
+}
+
+func (c *countingMarkers) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	body, found, err := c.BlobStore.Get(ctx, key)
+	if err != nil {
+		c.failures++
+	}
+	return body, found, err
+}
+
+func (c *countingMarkers) Publish(key string, data []byte) error {
+	err := c.BlobStore.Publish(key, data)
+	if err != nil {
+		c.failures++
+	}
+	return err
+}
+
+// alertPickups sends a digest per league carrying only the items with no
 // marker, then marks the items the digest showed: check -> send -> mark. A
 // failed send marks nothing; a marker-write failure degrades to a repeat next
 // run.
 //
-// An item the digest could not fit stays unmarked, but unmarked alone does not
-// get it sent later: it gets sent only if the next run detects it again. That
-// is why the result reports it (Tail, SendFailed) and runFootballPickups holds
-// the snapshot pointer while either is non-zero -- the next run then diffs
-// the same baseline, re-detects the same items under the same
-// (baseline-scoped) keys, and the markers let it skip what already went out.
+// With a healthy marker store that is ONE digest. An item it could not fit
+// stays unmarked, but unmarked alone does not get it sent later: it gets sent
+// only if the next run detects it again. That is why the result reports it
+// (Tail, SendFailed) and runFootballPickups holds the snapshot pointer while
+// either is non-zero -- the next run then diffs the same baseline, re-detects
+// the same items under the same (baseline-scoped) keys, and the markers let it
+// skip what already went out.
+//
+// With a marker store that is absent, or that failed any read or write this
+// run, that hand-over does not work: the next run would lead with the same
+// head again, so a held pointer would repeat one digest forever and never
+// reach the tail (rosterbot-cmgm). The rest is therefore sent now, in as many
+// further digests as it takes, and no tail is left to hold for. Abandoning it
+// instead would let one throttled write silence an alert, which is the one
+// outcome a marker failure must never have. The loop ends because every pass
+// sends or drops at least the head item.
 func alertPickups(ctx context.Context, in pickupAlertInputs) pickupRunResult {
 	var res pickupRunResult
-	m := alertmarker.New(in.markers, alertmarker.WithLogf(func(format string, args ...any) {
+	var store alertmarker.Store // stays a nil interface when there is no store
+	counting := &countingMarkers{BlobStore: in.markers}
+	if in.markers != nil {
+		store = counting
+	}
+	dedupBroken := func() bool { return store == nil || counting.failures > 0 }
+	m := alertmarker.New(store, alertmarker.WithLogf(func(format string, args ...any) {
 		warn("football-pickups: "+format, args...)
 	}))
 	var fresh []dynasty.PickupItem
@@ -508,44 +601,51 @@ func alertPickups(ctx context.Context, in pickupAlertInputs) pickupRunResult {
 		fresh = append(fresh, it)
 	}
 	res.New = len(fresh)
-	if len(fresh) == 0 {
-		return res
-	}
-	title, body, shown := dynasty.FormatPickupDigest(in.league, fresh)
-	if shown == 0 {
-		// The head item's line alone exceeds the Pushover budget, so no digest
-		// can ever carry it. Leaving it unmarked would wedge the league: every
-		// run would lead with it, show nothing, and never reach the items
-		// behind it. Mark that ONE item (the rest stay unmarked and lead the
-		// next run -- they are the Tail, which holds the pointer), name it,
-		// and send nothing this run.
-		warn("%s", unshowableHeadWarning(in.league.Name, fresh[0].Key, in.dryRun))
-		if !in.dryRun {
-			m.Record(in.league.LeagueID+"-"+fresh[0].Key, []byte(fresh[0].Line))
-			res.Tail = len(fresh) - 1
+	for len(fresh) > 0 {
+		title, body, shown := dynasty.FormatPickupDigest(in.league, fresh)
+		if shown == 0 {
+			// The head item's line alone exceeds the Pushover budget, so no
+			// digest can ever carry it. Leaving it unmarked would wedge the
+			// league: every run would lead with it, show nothing, and never
+			// reach the items behind it. Mark that ONE item (the rest stay
+			// unmarked and lead the next digest), name it, and send nothing
+			// for it.
+			warn("%s", unshowableHeadWarning(in.league.Name, fresh[0].Key, in.dryRun))
+			if in.dryRun {
+				return res
+			}
+			shown = 1
+		} else {
+			fmt.Fprintln(in.out, title)
+			fmt.Fprintln(in.out, body)
+			if in.dryRun {
+				return res
+			}
+			if err := in.send(title, body); err != nil {
+				warn("football-pickups: %s: send failed: %v (these items are not marked; next run retries)", in.league.Name, err)
+				res.SendFailed, res.Tail = 1, len(fresh)
+				return res
+			}
+			res.Sent++
 		}
-		return res
+		// Mark ONLY the items the digest actually carried. A line the digest
+		// refused for space stays unmarked and is either sent by the next pass
+		// or reported as the Tail, so the pointer is held and the next run's
+		// digest leads with it -- instead of being skipped by an advanced
+		// baseline, the silent-loss failure this repo's check -> send -> mark
+		// rule exists to prevent.
+		for _, it := range fresh[:shown] {
+			m.Record(in.league.LeagueID+"-"+it.Key, []byte(it.Line))
+		}
+		fresh = fresh[shown:]
+		if !dedupBroken() {
+			res.Tail = len(fresh)
+			return res
+		}
+		if len(fresh) > 0 {
+			fmt.Fprintf(in.out, "football-pickups: %s: marker store unavailable or failing; the other %d item(s) are sent now, not held for the next run\n", in.league.Name, len(fresh))
+		}
 	}
-	fmt.Fprintln(in.out, title)
-	fmt.Fprintln(in.out, body)
-	if in.dryRun {
-		return res
-	}
-	if err := in.send(title, body); err != nil {
-		warn("football-pickups: %s: send failed: %v (nothing marked; next run retries)", in.league.Name, err)
-		res.SendFailed, res.Tail = 1, len(fresh)
-		return res
-	}
-	res.Sent = 1
-	// Mark ONLY the items the digest actually carried. A line the digest
-	// refused for space stays unmarked and is reported as the Tail, so the
-	// pointer is held and the next run's digest leads with it -- instead of
-	// being skipped by an advanced baseline, the silent-loss failure this
-	// repo's check -> send -> mark rule exists to prevent.
-	for _, it := range fresh[:shown] {
-		m.Record(in.league.LeagueID+"-"+it.Key, []byte(it.Line))
-	}
-	res.Tail = len(fresh) - shown
 	return res
 }
 

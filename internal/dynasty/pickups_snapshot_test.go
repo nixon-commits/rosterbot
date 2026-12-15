@@ -127,3 +127,43 @@ func TestPlayerSnapshot_WireFormatIsCompactAndUTC(t *testing.T) {
 		}
 	}
 }
+
+// The position set is recorded so the next diff can tell a player who was not
+// on a club from a player whose position this capture did not look at. Sorted,
+// so an unchanged set archives as unchanged bytes.
+func TestBuildPlayerSnapshot_RecordsTheSortedPositionSet(t *testing.T) {
+	snap := BuildPlayerSnapshot(t0, nil, map[string]bool{"WR": true, "K": true, "QB": true, "TE": false})
+	if got := strings.Join(snap.Positions, ","); got != "K,QB,WR" {
+		t.Errorf("Positions = %q, want K,QB,WR", got)
+	}
+}
+
+// Sleeper's position for a defender is DE/DT/CB/S; the DL/LB/DB grouping a
+// roster slot names is in fantasy_positions. Matching on position alone drops
+// every such defender from an IDP league's capture (rosterbot-8vz7).
+func TestBuildPlayerSnapshot_MatchesFantasyPositions(t *testing.T) {
+	players := map[string]sleeper.Player{
+		"cb": {PlayerID: "cb", Position: "CB", FantasyPositions: []string{"DB"}, Team: "SEA", DepthChartOrder: intp(1)},
+		"de": {PlayerID: "de", Position: "DE", FantasyPositions: []string{"DL", "LB"}, Team: "SEA"},
+		"lb": {PlayerID: "lb", Position: "LB", FantasyPositions: []string{"LB"}, Team: "SEA"},
+		"db": {PlayerID: "db", Position: "DB", Team: "SEA"}, // no fantasy positions: position still matches
+		"ot": {PlayerID: "ot", Position: "OT", FantasyPositions: []string{"OL", "OT"}, Team: "SEA"},
+	}
+	snap := BuildPlayerSnapshot(t0, players, RosterablePositions([]sleeper.League{{RosterPositions: []string{"QB", "IDP_FLEX", "BN"}}}))
+	for _, id := range []string{"cb", "de", "lb", "db"} {
+		if _, ok := snap.Players[id]; !ok {
+			t.Errorf("%s is rosterable in an IDP league and must be captured: %v", id, snap.Players)
+		}
+	}
+	if _, ok := snap.Players["ot"]; ok {
+		t.Error("a tackle is not rosterable")
+	}
+	// The archive keeps every row forever, so the list is stored only when it
+	// says something position does not.
+	if got := snap.Players["lb"].FantasyPositions; got != nil {
+		t.Errorf("lb FantasyPositions = %v, want omitted (it repeats the position)", got)
+	}
+	if got := strings.Join(snap.Players["de"].FantasyPositions, ","); got != "DL,LB" {
+		t.Errorf("de FantasyPositions = %q", got)
+	}
+}
