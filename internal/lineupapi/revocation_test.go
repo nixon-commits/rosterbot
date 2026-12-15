@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/go-webauthn/webauthn/webauthn"
 )
 
 // TestRevokePasskey_InvalidatesTheSessionsItMinted is the audit's session
@@ -104,4 +106,104 @@ func signedReq(t *testing.T, secret []byte, method, path string, sub UserID, ver
 		r.AddCookie(c)
 	}
 	return r
+}
+
+// --- the last passkey (rosterbot-1h81 item 5) ------------------------------------
+
+func revokeFixture(t *testing.T, ids ...string) (*FileUserStore, func(id string) int) {
+	t.Helper()
+	ctx := context.Background()
+	users := NewFileUserStore(t.TempDir())
+	if err := users.CreateUser(ctx, &User{ID: "alice", Email: "a@example.test", Role: RoleMember, Status: UserActive}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if err := users.PutCredential(ctx, "alice", webauthn.Credential{ID: []byte(id)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secret := []byte("s")
+	h := Handler(Config{Users: users, Enrollments: users, SessionSecret: secret, WebAuthn: testWebAuthn(t)})
+	return users, func(id string) int {
+		u, _, err := users.GetUser(ctx, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, signedReq(t, secret, http.MethodDelete,
+			"/v1/auth/passkeys/"+CredentialKey([]byte(id)), "alice", u.TokenVersion))
+		return rec.Code
+	}
+}
+
+// An account has no password. With no passkey, its owner cannot sign in, and
+// the signup cleanup deletes an unproven account an hour later.
+func TestRevokePasskey_RefusesTheLastOne(t *testing.T) {
+	users, revoke := revokeFixture(t, "phone", "laptop")
+	ctx := context.Background()
+
+	if code := revoke("phone"); code != http.StatusNoContent {
+		t.Fatalf("one of two = %d, want 204", code)
+	}
+	before, _, _ := users.GetUser(ctx, "alice")
+	if code := revoke("laptop"); code != http.StatusConflict {
+		t.Fatalf("the last one = %d, want 409", code)
+	}
+	if creds, _ := users.Credentials(ctx, "alice"); len(creds) != 1 {
+		t.Fatalf("%d passkeys left, want 1", len(creds))
+	}
+	if after, _, _ := users.GetUser(ctx, "alice"); after.TokenVersion != before.TokenVersion {
+		t.Error("a refused revoke ended the sessions")
+	}
+	// Already gone: the caller's intent is satisfied, as before.
+	if code := revoke("phone"); code != http.StatusNoContent {
+		t.Fatalf("a passkey that is already gone = %d, want 204", code)
+	}
+}
+
+// racingRevoke lets a second revoke run after the first one read the passkeys.
+type racingRevoke struct {
+	*FileUserStore
+	between func()
+}
+
+func (s *racingRevoke) Credentials(ctx context.Context, id UserID) ([]webauthn.Credential, error) {
+	creds, err := s.FileUserStore.Credentials(ctx, id)
+	if f := s.between; f != nil {
+		s.between = nil
+		f()
+	}
+	return creds, err
+}
+
+// Two requests that each remove one of two passkeys both see two. Only one may
+// succeed.
+func TestRevokePasskey_TwoAtOnceLeaveOnePasskey(t *testing.T) {
+	files, _ := revokeFixture(t, "phone", "laptop")
+	users := &racingRevoke{FileUserStore: files}
+	secret := []byte("s")
+	h := Handler(Config{Users: users, Enrollments: files, SessionSecret: secret, WebAuthn: testWebAuthn(t)})
+	u, _, _ := files.GetUser(context.Background(), "alice")
+	revoke := func(id string) int {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, signedReq(t, secret, http.MethodDelete,
+			"/v1/auth/passkeys/"+CredentialKey([]byte(id)), "alice", u.TokenVersion))
+		return rec.Code
+	}
+	raced := false
+	users.between = func() {
+		raced = true
+		if code := revoke("laptop"); code != http.StatusNoContent {
+			t.Errorf("the request in between = %d, want 204", code)
+		}
+	}
+	if code := revoke("phone"); code == http.StatusNoContent {
+		t.Error("both revokes succeeded")
+	}
+	if !raced {
+		t.Fatal("the race never happened")
+	}
+	if creds, _ := files.Credentials(context.Background(), "alice"); len(creds) != 1 {
+		t.Fatalf("%d passkeys left, want 1", len(creds))
+	}
 }

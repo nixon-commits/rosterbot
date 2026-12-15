@@ -146,10 +146,22 @@ each submission is a headless Fantrax login from this deployment whose verdict
 `GET /v1/connect` reports. An account with **no proven team** may therefore
 start 5 checks per 24 hours (`connectBudget` in `connect.go`); the sixth
 answers `429` with `Retry-After`. A team choice spends from the same budget. A
-tenant with a proven team is never counted. Known limit: the count lives on the
-connection record, so deleting the account and signing up again starts a new
-budget — bounded by the signup cap and a passkey ceremony per five attempts,
-but not a deployment-wide ceiling.
+tenant with a proven team is never counted. The count lives on the connection
+record, so deleting the account and signing up again starts a new budget.
+
+**Connect ceiling.** All accounts with no proven team together may start 25
+checks per 24 hours (`connectLaunchCeiling` in `connectlaunches.go`). Then
+`POST /v1/connect` answers `429` with `Retry-After`, and the Lambda logs
+`connect refused, … at ceiling 25`. The count is one DynamoDB item for the
+deployment (`CONNECTLAUNCHES`), so a new account does not reset it. To open the
+window early, delete that item. The window is fixed and opens with the first
+check. If the count cannot be read or written, no check starts.
+
+**A check that cannot start.** If ECS refuses the launch, the API answers `502`
+and puts the previous connection record back. A pending team choice is then still
+there, and the user does not type the Fantrax password again. If there was no
+earlier record, the status is `check_failed`. The attempt stays counted in both
+limits, because an error does not prove that no check started.
 
 `register/finish` re-reads the user after writing the passkey and takes the
 passkey back if the account was deleted during the ceremony.
@@ -157,7 +169,8 @@ passkey back if the account was deleted during the ceremony.
 Accepted risks: `409` reveals that an address has an account (there is no mail
 infrastructure to do better), an address can be claimed by someone who does not
 own it, and an attacker can hold the cap full for up to 7 days per batch of 50
-passkey ceremonies.
+passkey ceremonies. An attacker who spends the connect ceiling also blocks the
+first connect of other new users until the window ends.
 
 The route is reached through an **exact-path** exception to `cfg.authorize` in
 `Handler`. Being absent from `adminOnlyRoutes` does not make a route public;
@@ -221,6 +234,10 @@ with `email already claimed` rather than minting a recovery link.
 They enroll a new passkey with it. Then revoke the lost credential from the
 Passkeys section of the Settings page — revocation removes both the credential and its lookup index, so a
 revoked passkey stops working immediately rather than merely being hidden.
+
+The last passkey of an account cannot be revoked: `DELETE /v1/auth/passkeys/{id}`
+answers `409`. The account has no password, so nobody could sign in to it again.
+Add another passkey first. To remove the account, use `DELETE /v1/me`.
 
 If **everyone** is locked out (for the CloudFront caveat below, or any other
 reason), the operator's bearer token still reaches the API and can be used to

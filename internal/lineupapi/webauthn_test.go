@@ -334,6 +334,10 @@ func TestRevokePasskey_RemovesMatchingCredential(t *testing.T) {
 	secret := []byte("s")
 	alice := testUserID("alice")
 	users := seedUserWithCredential(t, alice, "cred-1")
+	// The last passkey cannot be revoked, so the account needs a second one.
+	if err := users.PutCredential(context.Background(), alice, webauthn.Credential{ID: []byte("cred-2")}); err != nil {
+		t.Fatal(err)
+	}
 	h := Handler(Config{Token: "t", Users: users, Enrollments: users,
 		WebAuthn: testWebAuthn(t), SessionSecret: secret})
 
@@ -354,8 +358,8 @@ func TestRevokePasskey_RemovesMatchingCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(creds) != 0 {
-		t.Fatalf("got %d credentials after revoke, want 0", len(creds))
+	if len(creds) != 1 || string(creds[0].ID) != "cred-2" {
+		t.Fatalf("credentials after revoke = %+v, want only cred-2", creds)
 	}
 	// The reverse index must go too. A credential that still resolves to its
 	// owner is still usable for the non-discoverable login path, so leaving it

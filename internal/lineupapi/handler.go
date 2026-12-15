@@ -102,8 +102,15 @@ type Config struct {
 	// half (see credentials.go): this config never holds an Opener, so no
 	// handler can read a tenant's Fantrax password back — which is exactly why
 	// verification is asynchronous rather than inline.
-	Connections   ConnectionStore
-	Sealer        Sealer
+	Connections ConnectionStore
+	Sealer      Sealer
+
+	// ConnectLaunches keeps the deployment-wide count behind the connect
+	// ceiling (connectlaunches.go). If it is nil, an account with no proven
+	// team cannot connect: a ceiling that is not wired must not read as one
+	// that is not reached.
+	ConnectLaunches ConnectLaunchStore
+
 	WebAuthn      *webauthn.WebAuthn
 	SessionSecret []byte
 }
