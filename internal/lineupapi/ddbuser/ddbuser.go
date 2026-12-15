@@ -399,11 +399,10 @@ func (st *Store) ReleaseTeam(ctx context.Context, id lineupapi.UserID, teamID st
 		if err != nil {
 			return err
 		}
-		if !ok || u.TeamID != teamID {
+		if !ok || !u.DropFantraxTeam(teamID) {
 			cleared = true
 			break
 		}
-		u.TeamID = ""
 		err = st.PutUser(ctx, u)
 		if err == nil {
 			cleared = true

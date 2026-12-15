@@ -133,10 +133,11 @@ type User struct {
 	TeamID string `json:"team_id,omitempty"`
 
 	// Memberships holds the Sleeper leagues, and each Fantrax league that
-	// ClaimFantraxMembership added (rosterbot-2d8z.1). The ORIGINAL Fantrax
-	// team is not stored here: AllMemberships projects it from TeamID, so the
-	// proven-at-connect team keeps exactly one home. AllMemberships lists a
-	// team one time if both hold it.
+	// ClaimFantraxMembership added (rosterbot-2d8z.1). Connect adds every
+	// baseball league of the account, the original one included. TeamID stays
+	// the authority for the original team: AllMemberships projects it for a
+	// user who did not connect since this field got Fantrax entries, and lists
+	// a team one time if both hold it.
 	//
 	// Absent on every record written before this field existed, which decodes
 	// to nil and renders as "Fantrax only" — the correct answer for all of them.
@@ -283,8 +284,8 @@ type UserStore interface {
 
 	// ReleaseTeam is ClaimTeam's inverse, and the deliberate release that the
 	// reassignment refusals (SetTeam, `user set-team`) point at. It clears the
-	// profile's TeamID when it is teamID, then removes teamID's claim when id
-	// holds it. A claim held by ANOTHER user is left alone, and an absent user
+	// profile's TeamID when it is teamID and removes the stored Fantrax
+	// membership of that team, then removes teamID's claim when id holds it. A claim held by ANOTHER user is left alone, and an absent user
 	// or an already-released team is not an error: the caller's intent (id no
 	// longer holds teamID) is satisfied either way.
 	//

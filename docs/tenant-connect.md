@@ -21,10 +21,25 @@ Four properties are load-bearing. **The classifier branch requires a cookie AND 
 
 ## Fantrax leagues of an account (rosterbot-2d8z.1, in progress)
 
-This section describes code that exists but that no production path calls yet.
+**Discovery.** `fantrax.FetchAccountLeagues` (`internal/fantrax/account_leagues.go`) sends the `login` message with no league id. The answer lists each league of the account with its league id and team id. This was measured on 2026-12-13 against one account with one league. Every other Fantrax call needs a league id first, `MyTeamIDs` included. An answer that does not prove "no leagues" is an error. A row with no team id is kept with an empty `TeamID`, so that one league without a team cannot hide the others.
 
-**Discovery.** `fantrax.FetchAccountLeagues` (`internal/fantrax/account_leagues.go`) sends the `login` message with no league id. The answer lists each league of the account with its league id and team id. This was measured on 2026-12-13 against one account with one league. Every other Fantrax call needs a league id first, `MyTeamIDs` included. An answer that does not prove "no leagues" is an error.
+**Connect records the leagues (rosterbot-2d8z.1.1).** After the verified write, `provenRun.recordLeagues` (`cmd/connect_leagues.go`) claims one membership for each baseball league, the original league included. These rules apply:
 
-**Storage.** `UserStore.ClaimFantraxMembership` adds one Fantrax league to `User.Memberships`. It uses the same `TEAM#<teamId>` claim as `ClaimTeam`, so a team has one holder. It does not change `User.TeamID`, which stays the team of the original league. `User.UpsertFantraxMembership` decides what a second write keeps: the same team keeps `AutoApply`, and a different team sets it to false. `DeleteUser` releases the claim of every membership team.
+- **The original league alone decides the connection.** `no_team`, `ambiguous_team` and `team_claimed` keep their meaning, and they speak about the league in `FANTRAX_LEAGUE_ID` only. The run path knows one league. A verified connection with no original team would make every scheduled job start and then fail in `AuthorizeRun` with `no_team`. `rosterbot-2d8z.1.2` must change the run path before this rule can change.
+- **No league problem fails the connection.** A list that cannot be read, or a claim that the store refuses, is printed in the run log. The user can connect again to repeat it.
+- **The original league uses the proven team**, not the team in the list.
+- **Another league with no team, or with two teams, is skipped** and printed. Connect never takes the first of two teams.
+- **A team that another user holds is skipped.** The user gets one `info` entry in the activity feed that names the leagues. It is not pushed.
+- **Every membership starts with `auto_apply` off.**
 
-**Not done.** Connect does not call discovery. The run path still reads the league from `FANTRAX_LEAGUE_ID` and the consent from `User.AutoApply`, so `Membership.AutoApply` gates nothing. The S3 layout has no league segment. No route sets `auto_apply` for one league.
+The line `connect leagues: N on the account, …` prints on every run that got a list. Without it, an account with one league and a league list that stopped working look the same.
+
+**Storage.** `UserStore.ClaimFantraxMembership` adds one Fantrax league to `User.Memberships`. It uses the same `TEAM#<teamId>` claim as `ClaimTeam`, so a team has one holder. It does not change `User.TeamID`, which stays the team of the original league. `User.UpsertFantraxMembership` decides what a second write keeps: the same team keeps `AutoApply`, and a different team sets it to false. `DeleteUser` releases the claim of every membership team. `ReleaseTeam` (year rollover) also removes the membership of the released team.
+
+**The claim key has no league id, on purpose.** A Fantrax id is 8 characters that look random plus the creation time in milliseconds, in base 36 (`mxkhny0a` is 2026-12-12 14:07:01 UTC). The 10 team ids of the 2026 league and the 10 of its 2027 renewal have none in common. If two leagues ever had the same team id, connect would skip the second league. It would not give one team to two users.
+
+**The stored `auto_apply` of the original league is not the user's consent.** The run path reads `User.AutoApply`, so `AllMemberships` shows that value for the original team. The stored value stays false. The change that makes the run path read the membership must first copy `User.AutoApply` into it.
+
+**Not done.** The run path still reads the league from `FANTRAX_LEAGUE_ID` and the consent from `User.AutoApply`, so `Membership.AutoApply` gates nothing. The S3 layout has no league segment. No route sets `auto_apply` for one league. Connect does not remove a stored league that Fantrax no longer lists.
+
+**Not measured.** How Fantrax lists an account with more than one league, a commissioner with no team, or two teams in one league. `auth_client.NewClient` with an empty league id (connect does not use it).

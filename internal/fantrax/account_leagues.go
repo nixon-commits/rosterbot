@@ -11,7 +11,7 @@ import (
 	"github.com/pmurley/go-fantrax/auth_client"
 )
 
-// AccountLeague is one league that a Fantrax account has a team in.
+// AccountLeague is one league on a Fantrax account.
 //
 // It comes from the account, not from a league. Every other call in this
 // package needs a league id first, so this is the only way to find the leagues
@@ -19,8 +19,11 @@ import (
 type AccountLeague struct {
 	LeagueID   string
 	LeagueName string
-	TeamID     string
-	TeamName   string
+	// TeamID is empty if Fantrax lists the league with no team for this
+	// account, for example a commissioner who does not play. That shape is not
+	// measured. A caller must not claim a team for such a league.
+	TeamID   string
+	TeamName string
 	// Sport is the Fantrax sport code, for example "MLB".
 	Sport string
 	// Season is the Fantrax display year, for example "2027".
@@ -89,6 +92,9 @@ func FetchAccountLeagues(ctx context.Context, c httpDoer) ([]AccountLeague, erro
 // logged-in user, or no `leagues` key. A caller that reads one of those as
 // "no leagues" disconnects a user who did nothing wrong, which is the same
 // rule myTeams applies to an empty roster payload in cmd/connect.go.
+//
+// A row with no league id is an error, because it names nothing. A row with no
+// team id is kept, so that one league without a team cannot hide the others.
 func ParseAccountLeagues(body []byte) ([]AccountLeague, error) {
 	var doc struct {
 		PageError *struct {
@@ -135,8 +141,8 @@ func ParseAccountLeagues(body []byte) ([]AccountLeague, error) {
 	var out []AccountLeague
 	for _, group := range *data.Leagues {
 		for _, lt := range group.LeaguesTeams {
-			if lt.LeagueID == "" || lt.TeamID == "" {
-				return nil, fmt.Errorf("fantrax account leagues: league %q has no league id or no team id", lt.League)
+			if lt.LeagueID == "" {
+				return nil, fmt.Errorf("fantrax account leagues: league %q has no league id", lt.League)
 			}
 			out = append(out, AccountLeague{
 				LeagueID:   lt.LeagueID,

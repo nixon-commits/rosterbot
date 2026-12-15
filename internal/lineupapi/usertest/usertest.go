@@ -404,6 +404,32 @@ func Run(t *testing.T, newStore func(t *testing.T) lineupapi.UserStore) {
 		}
 	})
 
+	// Connect stores the original league as a membership too. After a year
+	// rollover that entry names last season's team, and the claim for it is
+	// gone. An entry that stays would list a league the user does not hold.
+	t.Run("ReleaseTeamRemovesTheMembershipOfThatTeam", func(t *testing.T) {
+		s, alice := seed(t)
+		if err := s.ClaimTeam(ctx, alice.ID, "team-2026"); err != nil {
+			t.Fatal(err)
+		}
+		for league, team := range map[string]string{"lg-2026": "team-2026", "lg-other": "team-other"} {
+			m := lineupapi.Membership{Platform: lineupapi.PlatformFantrax, LeagueID: league, TeamID: team}
+			if err := s.ClaimFantraxMembership(ctx, alice.ID, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.ReleaseTeam(ctx, alice.ID, "team-2026"); err != nil {
+			t.Fatalf("ReleaseTeam: %v", err)
+		}
+		got, _, _ := s.GetUser(ctx, alice.ID)
+		if got.TeamID != "" {
+			t.Errorf("TeamID = %q after release, want empty", got.TeamID)
+		}
+		if len(got.Memberships) != 1 || got.Memberships[0].LeagueID != "lg-other" {
+			t.Errorf("memberships after release = %+v, want only lg-other", got.Memberships)
+		}
+	})
+
 	t.Run("ReleaseTeamLeavesAnotherHoldersClaim", func(t *testing.T) {
 		s, alice := seed(t)
 		bob := newUser("bob")

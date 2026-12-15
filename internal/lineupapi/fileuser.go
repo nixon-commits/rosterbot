@@ -291,8 +291,7 @@ func (s *FileUserStore) ReleaseTeam(_ context.Context, id UserID, teamID string)
 	if err != nil {
 		return err
 	}
-	if ok && u.TeamID == teamID {
-		u.TeamID = ""
+	if ok && u.DropFantraxTeam(teamID) {
 		data, err := json.Marshal(u)
 		if err != nil {
 			return err

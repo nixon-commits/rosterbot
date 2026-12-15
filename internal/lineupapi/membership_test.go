@@ -150,8 +150,34 @@ func TestAllMembershipsDoesNotListTheOriginalTeamTwice(t *testing.T) {
 	if len(got) != 1 || got[0].LeagueID != "lg1" {
 		t.Fatalf("got %+v, want only the stored lg1 membership", got)
 	}
-	if got[0].AutoApply {
-		t.Error("the stored membership's auto_apply must win over the user's")
+}
+
+// The run path authorizes a write to the original team from User.AutoApply
+// (cmd/tenantcreds.go). The list must show THAT value. A stored "false" beside
+// a user value of true would tell the user that the bot does not write, while
+// it does. Other leagues show their own value.
+func TestAllMembershipsShowsTheConsentTheRunPathReadsForTheOriginalTeam(t *testing.T) {
+	for _, userConsent := range []bool{true, false} {
+		u := &User{
+			TeamID: "tm1", AutoApply: userConsent,
+			Memberships: []Membership{
+				{Platform: PlatformFantrax, LeagueID: "lg1", TeamID: "tm1", AutoApply: !userConsent},
+				{Platform: PlatformFantrax, LeagueID: "lg2", TeamID: "tm2", AutoApply: !userConsent},
+			},
+		}
+		got := u.AllMemberships()
+		if len(got) != 2 {
+			t.Fatalf("got %+v, want 2 memberships", got)
+		}
+		if got[0].AutoApply != userConsent {
+			t.Errorf("original league auto_apply = %v, want the user's %v", got[0].AutoApply, userConsent)
+		}
+		if got[1].AutoApply != !userConsent {
+			t.Errorf("second league auto_apply = %v, want its own %v", got[1].AutoApply, !userConsent)
+		}
+		if u.Memberships[0].AutoApply == userConsent {
+			t.Error("AllMemberships changed the stored membership")
+		}
 	}
 }
 

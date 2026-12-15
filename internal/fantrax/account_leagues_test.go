@@ -85,12 +85,28 @@ func TestParseAccountLeaguesRefusesAnswersThatProveNothing(t *testing.T) {
 	}
 }
 
-// A league row without ids cannot be claimed or run. Dropping it silently
-// would hide a Fantrax shape change, so the whole parse fails.
-func TestParseAccountLeaguesRefusesARowWithoutIDs(t *testing.T) {
-	body := strings.Replace(loginLeaguesBody, `"teamId":"tm2"`, `"teamId":""`, 1)
+// A row with no league id names nothing. Dropping it silently would hide a
+// Fantrax shape change, so the whole parse fails.
+func TestParseAccountLeaguesRefusesARowWithoutALeagueID(t *testing.T) {
+	body := strings.Replace(loginLeaguesBody, `"leagueId":"lg2"`, `"leagueId":""`, 1)
 	if _, err := ParseAccountLeagues([]byte(body)); err == nil {
-		t.Fatal("want an error for a league row with an empty team id")
+		t.Fatal("want an error for a league row with an empty league id")
+	}
+}
+
+// A commissioner can run a league and have no team in it. How Fantrax lists
+// that league is not measured. If it lists it with no team id, the row must
+// not hide the leagues that do have a team.
+func TestParseAccountLeaguesKeepsALeagueWithNoTeam(t *testing.T) {
+	for name, repl := range map[string]string{"empty": `"teamId":""`, "absent": `"x":""`} {
+		body := strings.Replace(loginLeaguesBody, `"teamId":"tm2"`, repl, 1)
+		got, err := ParseAccountLeagues([]byte(body))
+		if err != nil || len(got) != 3 {
+			t.Fatalf("%s: got %+v, %v; want all 3 leagues", name, got, err)
+		}
+		if got[0].TeamID != "tm1" || got[1].LeagueID != "lg2" || got[1].TeamID != "" {
+			t.Errorf("%s: got %+v, want lg2 with no team", name, got)
+		}
 	}
 }
 

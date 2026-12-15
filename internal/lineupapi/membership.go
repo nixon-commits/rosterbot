@@ -52,6 +52,11 @@ type Membership struct {
 	// Nothing reads it to authorize a run yet: the run path still reads
 	// User.AutoApply (cmd/tenantcreds.go). Until that path reads the
 	// membership, this field is stored and served, and it gates nothing.
+	//
+	// The stored value for the ORIGINAL team is not the user's consent.
+	// Connect stores false there, and AllMemberships shows User.AutoApply. The
+	// change that makes the run path read this field must first copy
+	// User.AutoApply into it (rosterbot-2d8z.1.2).
 	AutoApply bool `json:"auto_apply,omitempty"`
 
 	AddedAt time.Time `json:"added_at"`
@@ -74,7 +79,9 @@ var ErrInvalidMembership = errors.New("lineupapi: invalid fantrax membership")
 //
 // If a stored Fantrax membership has the same team, the projection is left
 // out and the stored entry is the only one. Two entries for one team would
-// make a client show the league two times, with two auto-apply values.
+// make a client show the league two times, with two auto-apply values. That
+// entry also takes the user's AutoApply, for the reason above: a stored false
+// would tell the user that the bot does not write to a team it writes to.
 //
 // A tenant with no proven team yields no projected entry. An empty TeamID is
 // "not connected yet", and a membership claiming a league with no team in it
@@ -102,6 +109,9 @@ func (u *User) AllMemberships() []Membership {
 	for _, m := range u.Memberships {
 		if m.Platform == PlatformFantrax {
 			m.Writable = true
+			if m.TeamID == u.TeamID {
+				m.AutoApply = u.AutoApply
+			}
 			out = append(out, m)
 		}
 	}
@@ -160,6 +170,31 @@ func (u *User) UpsertFantraxMembership(m Membership) error {
 	}
 	u.Memberships = append(u.Memberships, m)
 	return nil
+}
+
+// DropFantraxTeam removes teamID from the profile, in memory: from TeamID, and
+// from the stored Fantrax memberships. It reports whether anything changed. It
+// is the one place that decides what a release removes, so the two stores
+// cannot differ. It does NOT release the team claim; UserStore.ReleaseTeam does.
+func (u *User) DropFantraxTeam(teamID string) bool {
+	if teamID == "" {
+		return false
+	}
+	changed := false
+	if u.TeamID == teamID {
+		u.TeamID = ""
+		changed = true
+	}
+	var kept []Membership
+	for _, m := range u.Memberships {
+		if m.Platform == PlatformFantrax && m.TeamID == teamID {
+			changed = true
+			continue
+		}
+		kept = append(kept, m)
+	}
+	u.Memberships = kept
+	return changed
 }
 
 // FantraxTeamIDs returns every Fantrax team this user holds a claim for: the
