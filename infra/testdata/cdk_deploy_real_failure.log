@@ -1,0 +1,18 @@
+InfraStack: deploying... [2/2]
+InfraStack |  0/26 | 3:16:00 PM | UPDATE_IN_PROGRESS      | AWS::CloudFormation::Stack           | InfraStack User Initiated
+InfraStack |  0/26 | 3:16:03 PM | CREATE_IN_PROGRESS      | AWS::CloudFront::Function            | InviteRewrite (InviteRewrite59BE3A42) 
+InfraStack |  1/26 | 3:16:05 PM | UPDATE_IN_PROGRESS      | AWS::Lambda::Function                | Dispatch (DispatchDB0A2E2F) 
+InfraStack |  1/26 | 3:16:06 PM | CREATE_IN_PROGRESS      | AWS::CloudFront::Function            | InviteRewrite (InviteRewrite59BE3A42) Resource creation Initiated
+InfraStack |  2/26 | 3:16:07 PM | CREATE_COMPLETE         | AWS::CloudFront::Function            | InviteRewrite (InviteRewrite59BE3A42) 
+InfraStack |  3/26 | 3:16:13 PM | UPDATE_COMPLETE         | AWS::Lambda::Function                | Dispatch (DispatchDB0A2E2F) 
+InfraStack |  4/26 | 3:16:17 PM | UPDATE_IN_PROGRESS      | AWS::CloudFront::Distribution        | DashboardCdn (DashboardCdn2DA4E99A) 
+InfraStack |  4/26 | 3:16:19 PM | UPDATE_FAILED           | AWS::CloudFront::Distribution        | DashboardCdn (DashboardCdn2DA4E99A) Resource handler returned message: "Invalid request provided: The certificate that is attached to your distribution doesn't cover the alternate domain name (CNAME) that you're trying to add. (Service: CloudFront, Status Code: 400)" (HandlerErrorCode: InvalidRequest)
+InfraStack |  4/26 | 3:16:19 PM | UPDATE_ROLLBACK_IN_PROG | AWS::CloudFormation::Stack           | InfraStack The following resource(s) failed to update: [DashboardCdn2DA4E99A]. 
+InfraStack |  4/26 | 3:16:21 PM | UPDATE_IN_PROGRESS      | AWS::Lambda::Function                | Dispatch (DispatchDB0A2E2F) 
+InfraStack |  2/26 | 3:16:30 PM | UPDATE_COMPLETE         | AWS::Lambda::Function                | Dispatch (DispatchDB0A2E2F) 
+InfraStack |  3/26 | 3:16:32 PM | UPDATE_ROLLBACK_COMPLET | AWS::CloudFormation::Stack           | InfraStack 
+
+Failed resources:
+InfraStack | 3:16:19 PM | UPDATE_FAILED           | AWS::CloudFront::Distribution        | DashboardCdn (DashboardCdn2DA4E99A) Resource handler returned message: "Invalid request provided: The certificate that is attached to your distribution doesn't cover the alternate domain name (CNAME) that you're trying to add. (Service: CloudFront, Status Code: 400)" (HandlerErrorCode: InvalidRequest)
+❌  InfraStack failed: DeploymentError: Resource updates failed:
+InfraStack/DashboardCdn/Resource  (AWS::CloudFront::Distribution DashboardCdn2DA4E99A)

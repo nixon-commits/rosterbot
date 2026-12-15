@@ -41,6 +41,25 @@ func requireBash(t *testing.T) {
 	}
 }
 
+// readRealFailureLog returns a shortened copy of CodeBuild build 249's deploy
+// output (2026-08-19): a CloudFront certificate error, with the per-resource
+// progress rows that every non-TTY `cdk deploy` prints. No other build held a
+// lock, so a retry could not help (rosterbot-b8q5).
+func readRealFailureLog(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "cdk_deploy_real_failure.log"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	// Without these rows the fixture proves nothing.
+	for _, token := range []string{"UPDATE_IN_PROGRESS", "CREATE_IN_PROGRESS", "UPDATE_FAILED"} {
+		if !strings.Contains(string(b), token) {
+			t.Fatalf("fixture has no %s row", token)
+		}
+	}
+	return string(b)
+}
+
 func TestIsConcurrentUpdateFailure_MatchesKnownSignatures(t *testing.T) {
 	requireBash(t)
 	scriptPath, err := filepath.Abs("cdk_deploy_retry.sh")
@@ -48,15 +67,16 @@ func TestIsConcurrentUpdateFailure_MatchesKnownSignatures(t *testing.T) {
 		t.Fatalf("abs path: %v", err)
 	}
 
+	// The first three are verbatim from CodeBuild logs: the three prefixes the
+	// cdk CLI has put before CloudFormation's one lock sentence. The rest vary
+	// only the stack state, or the spelling of "can not".
 	cases := []string{
-		`Resource is in UPDATE_IN_PROGRESS state and can not be updated`,
+		`Stack:arn:aws:cloudformation:us-west-1:476646938644:stack/InfraStack/d7b50ef0-6930-11f1-98b6-06c77e476153 is in UPDATE_IN_PROGRESS state and can not be updated.`,
+		`❌  InfraCertStack failed: ValidationError: Stack:arn:aws:cloudformation:us-east-1:476646938644:stack/InfraCertStack/ffe83b80-9aaf-11f1-b70b-0ee094c9037f is in UPDATE_IN_PROGRESS state and can not be updated.`,
+		`‣ ValidationError: Stack:arn:aws:cloudformation:us-west-1:476646938644:stack/InfraStack/d7b50ef0-6930-11f1-98b6-06c77e476153 is in UPDATE_IN_PROGRESS state and can not be updated.`,
 		`Stack InfraStack is in CREATE_IN_PROGRESS state and can not be updated`,
-		`some wrapper text ... _IN_PROGRESS state ... more text`,
-		`InfraStack is currently being updated`,
-		`software.amazon.awssdk.services.cloudformation.model.OperationInProgressException: boom`,
-		`com.amazonaws.services.cloudformation.model.ResourceConflictException: conflict`,
-		`Resource cannot be updated right now`,
-		`Resource can not be updated right now`,
+		`Stack InfraStack is in UPDATE_ROLLBACK_IN_PROGRESS state and can not be updated`,
+		`Stack InfraStack is in UPDATE_COMPLETE_CLEANUP_IN_PROGRESS state and cannot be updated`,
 	}
 
 	dir := t.TempDir()
@@ -83,7 +103,15 @@ func TestIsConcurrentUpdateFailure_DoesNotMatchUnrelatedFailures(t *testing.T) {
 		t.Fatalf("abs path: %v", err)
 	}
 
+	realFailure := readRealFailureLog(t)
 	cases := []string{
+		realFailure,
+		// A stack that needs an operator: the same sentence, but this state
+		// never clears on its own.
+		"Stack InfraStack is in ROLLBACK_COMPLETE state and can not be updated.",
+		// Resource-level failures that only look like a stack lock.
+		"DashboardCdn cannot be updated: the distribution is disabled",
+		"LineupApi ResourceConflictException: The operation cannot be performed at this time",
 		"Error: template validation failed: unresolved parameter Foo",
 		"panic: runtime error: index out of range",
 		"AccessDenied: User is not authorized to perform sts:AssumeRole",
@@ -151,7 +179,7 @@ func TestCdkDeployRetry_RetriesOnConcurrentUpdateThenSucceeds(t *testing.T) {
 	logfile := filepath.Join(dir, "deploy.log")
 
 	cmd := exec.CommandContext(t.Context(), "bash", scriptPath, logfile, "--",
-		"bash", fakeCdk, counter, "2", "Resource is in UPDATE_IN_PROGRESS state and can not be updated")
+		"bash", fakeCdk, counter, "2", "Stack InfraStack is in UPDATE_IN_PROGRESS state and can not be updated")
 	cmd.Env = append(os.Environ(),
 		"CDK_DEPLOY_RETRY_MAX_ATTEMPTS=5",
 		"CDK_DEPLOY_RETRY_BACKOFF_SECONDS=0",
@@ -199,6 +227,35 @@ func TestCdkDeployRetry_DoesNotRetryNonMatchingFailure(t *testing.T) {
 	}
 }
 
+// A real failure whose log carries progress rows runs the deploy exactly once.
+// The old matcher read those rows as a lock, so this deploy would have run up
+// to 5 times, with 30+60+90+120s of sleep, before the build went red.
+func TestCdkDeployRetry_DoesNotRetryRealFailureWithProgressRows(t *testing.T) {
+	requireBash(t)
+	scriptPath, err := filepath.Abs("cdk_deploy_retry.sh")
+	if err != nil {
+		t.Fatalf("abs path: %v", err)
+	}
+	dir := t.TempDir()
+	fakeCdk := writeScratchScript(t, dir, "fakecdk.sh", fakeCdkScript)
+	counter := filepath.Join(dir, "counter")
+	logfile := filepath.Join(dir, "deploy.log")
+
+	cmd := exec.CommandContext(t.Context(), "bash", scriptPath, logfile, "--",
+		"bash", fakeCdk, counter, "100", readRealFailureLog(t))
+	cmd.Env = append(os.Environ(),
+		"CDK_DEPLOY_RETRY_MAX_ATTEMPTS=3",
+		"CDK_DEPLOY_RETRY_BACKOFF_SECONDS=0",
+	)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected the real failure to exit non-zero, got success\noutput:\n%s", out)
+	}
+	if got := readCounter(t, counter); got != "1" {
+		t.Errorf("expected exactly 1 attempt for a real deploy failure, the fake deploy ran %s times", got)
+	}
+}
+
 // A concurrent-update failure that never clears exhausts the bounded
 // attempt count and still exits non-zero — the retry must not become an
 // infinite loop, and exhaustion must still be a loud failure.
@@ -216,7 +273,7 @@ func TestCdkDeployRetry_ExhaustsBoundedAttempts(t *testing.T) {
 	// succeed_after=100 so the fake deploy never actually succeeds within
 	// the 3 attempts this test allows.
 	cmd := exec.CommandContext(t.Context(), "bash", scriptPath, logfile, "--",
-		"bash", fakeCdk, counter, "100", "UPDATE_IN_PROGRESS")
+		"bash", fakeCdk, counter, "100", "Stack InfraStack is in UPDATE_IN_PROGRESS state and can not be updated")
 	cmd.Env = append(os.Environ(),
 		"CDK_DEPLOY_RETRY_MAX_ATTEMPTS=3",
 		"CDK_DEPLOY_RETRY_BACKOFF_SECONDS=0",
