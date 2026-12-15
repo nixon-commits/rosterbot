@@ -217,7 +217,7 @@ func TestBuildspec_GoCacheDirsArePinnedAndCached(t *testing.T) {
 // from the winner, and that lock clears on its own within minutes. This test
 // pins that the deploy line routes through infra/cdk_deploy_retry.sh (rather
 // than a bare `cdk deploy`) and that the script names a bounded attempt
-// count and the signature list the retry decision is keyed on — not just
+// count and the lock sentence the retry decision is keyed on — not just
 // that SOME retrying happens, since a loop with no bound or an
 // unconditional retry would silently mask a real deploy failure forever.
 // The retry DECISION itself (does this specific canned output retry, does
@@ -259,25 +259,13 @@ func TestBuildspec_RetriesCdkDeployOnConcurrentUpdate(t *testing.T) {
 			"an unbounded retry on a genuinely stuck stack would hang the build forever instead of failing loudly")
 	}
 
-	// Every signature the brief and the live incidents named must be present
-	// literally — a rewrite that drops one narrows the retry silently, with
-	// no test failure anywhere else to catch it.
-	wantSignatures := []string{
-		"UPDATE_IN_PROGRESS",
-		"CREATE_IN_PROGRESS",
-		"_IN_PROGRESS state",
-		"is currently being updated",
-		"OperationInProgressException",
-		"ResourceConflictException",
-		"cannot be updated",
-		"can not be updated",
-	}
-	for _, sig := range wantSignatures {
-		if !strings.Contains(script, sig) {
-			t.Errorf("cdk_deploy_retry.sh's concurrent-update matcher does not mention %q; "+
-				"the CDK CLI surfaces CloudFormation's message TEXT (which varies) far more often "+
-				"than a stable exception class, so this signature must be matched literally", sig)
-		}
+	// The matcher must key on CloudFormation's whole lock sentence. The state
+	// name alone also appears in the progress rows of every deploy
+	// (rosterbot-b8q5).
+	if want := `is in [A-Z_]+_IN_PROGRESS state and (can not|cannot) be updated`; !strings.Contains(script, want) {
+		t.Errorf("cdk_deploy_retry.sh's concurrent-update matcher does not use %q; "+
+			"if CloudFormation's wording changed, update this and the verbatim log lines in "+
+			"TestIsConcurrentUpdateFailure_MatchesKnownSignatures together", want)
 	}
 
 	// The non-retry path must still propagate a real failure. Grep-only
@@ -288,6 +276,86 @@ func TestBuildspec_RetriesCdkDeployOnConcurrentUpdate(t *testing.T) {
 		t.Error(`cdk_deploy_retry.sh does not appear to return the deploy's own exit code ($rc) on ` +
 			"a non-matching failure or exhausted retries; masking it with a fixed exit status would " +
 			"turn a real deploy failure into a misleading one")
+	}
+}
+
+// ECR :latest moves only after `cdk deploy` succeeds (rosterbot-di00).
+//
+// Every scheduled task runs whatever :latest names at launch, on the ACTIVE
+// task definition revision. If :latest moves before the deploy registers the
+// new revision, each task launched in between runs the NEW binary on the OLD
+// task definition, and a commit that adds a required env var fails there every
+// time (2026-10-29: football-trades launched 111s into a 159s window and died
+// on a missing SLEEPER_USER_ID). A FAILED deploy is worse: the window never
+// closes (build 340). After the deploy, the window is the OLD binary on the NEW
+// task definition, which ignores an env var it does not know.
+//
+// No other gate sees this order. Both orders build, deploy and go green.
+func TestBuildspec_MovesLatestOnlyAfterCdkDeploy(t *testing.T) {
+	raw, err := os.ReadFile("../buildspec.yml")
+	if err != nil {
+		t.Fatalf("read buildspec: %v", err)
+	}
+
+	const none = -1
+	postBuild, shaPush, deployBlock, deploy, latestPush, outputsCheck := none, none, none, none, none, none
+	blockStart := none
+	deployBlockSetsE := false
+	for i, line := range strings.Split(string(raw), "\n") {
+		code, _, _ := strings.Cut(line, "#")
+		trimmed := strings.TrimSpace(code)
+		switch {
+		case trimmed == "post_build:":
+			postBuild = i
+		case trimmed == "- |":
+			blockStart = i
+		case strings.HasPrefix(trimmed, "set -e") && deploy == none:
+			deployBlockSetsE = true
+			deployBlock = blockStart
+		case strings.Contains(code, "cdk deploy"):
+			deploy = i
+			deployBlockSetsE = deployBlockSetsE && deployBlock == blockStart
+		case strings.Contains(code, "docker push"):
+			// Anything but the commit tag counts as moving :latest: a bare
+			// repository push and --all-tags both carry it.
+			if strings.Contains(code, ":$TAG") {
+				if shaPush == none {
+					shaPush = i
+				}
+				continue
+			}
+			if deploy == none {
+				t.Errorf("buildspec.yml:%d pushes a tag other than $TAG before `cdk deploy`:\n\t%s\n"+
+					"tasks launched before the deploy finishes would run the new binary on the old "+
+					"task definition; push only the commit tag here", i+1, trimmed)
+			}
+			if strings.Contains(code, ":latest") {
+				latestPush = i
+			}
+		case strings.Contains(code, "cdk-outputs.json: not found") && outputsCheck == none:
+			outputsCheck = i
+		}
+	}
+
+	if postBuild == none || deploy == none || outputsCheck == none {
+		t.Fatalf("buildspec.yml lost a marker this test anchors on (post_build: %d, cdk deploy: %d, "+
+			"outputs check: %d); it is asserting against nothing", postBuild, deploy, outputsCheck)
+	}
+	if shaPush == none || shaPush < postBuild || shaPush > deploy {
+		t.Errorf("the $TAG push (line index %d) is not between post_build: (%d) and `cdk deploy` (%d); "+
+			"the image must be in ECR before :latest can move to it", shaPush, postBuild, deploy)
+	}
+	if !deployBlockSetsE {
+		t.Error("the `cdk deploy` command block does not `set -e`; its exit status would be that of " +
+			"`cd ..`, so a failed deploy would continue and move :latest")
+	}
+	// Directly after the deploy, ahead of the steps that can fail for reasons
+	// unrelated to the image (outputs check, dashboard sync) and of the
+	// run-task render, which needs the new :latest.
+	if latestPush < deploy || latestPush > outputsCheck {
+		t.Errorf("the :latest push (line index %d) is not between `cdk deploy` (%d) and the "+
+			"cdk-outputs.json check (%d); a later failure would leave the new task definition on "+
+			"the old image", latestPush, deploy, outputsCheck)
 	}
 }
 

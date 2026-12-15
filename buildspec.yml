@@ -1,6 +1,7 @@
 version: 0.2
-# Built by AWS CodeBuild on push to main. Builds + pushes the app image to ECR,
-# re-renders the projection dashboard, then runs `cdk deploy` so infrastructure
+# Built by AWS CodeBuild on push to main. Builds + pushes the app image to ECR
+# under its commit tag, runs `cdk deploy`, moves :latest to the new image, then
+# re-renders the projection dashboard. The deploy makes infrastructure
 # changes (EventBridge schedules, task defs, IAM, Lambda) ship on merge — not
 # just the image. Before this, a PR that touched infra/ rebuilt the image but its
 # infra change was never applied until someone ran `cdk deploy` by hand.
@@ -168,7 +169,9 @@ phases:
       - docker build -t "$ECR_URI:latest" -t "$ECR_URI:$TAG" .
   post_build:
     commands:
-      - docker push "$ECR_URI:latest"
+      # Commit tag ONLY. Scheduled tasks run :latest, so :latest must not move
+      # until `cdk deploy` has registered the task definition this image needs
+      # (rosterbot-di00); the :latest push is directly after the deploy below.
       - docker push "$ECR_URI:$TAG"
       # Apply infra before publishing the dashboard. The outputs file makes the
       # newly-created bucket/distribution available to this very first build;
@@ -222,6 +225,17 @@ phases:
         set -e
         cd infra && bash cdk_deploy_retry.sh ../cdk-deploy.log -- cdk deploy --all -c enableBuild=true --require-approval never --method=direct --outputs-file ../cdk-outputs.json
         cd ..
+      # Move :latest only now that the deploy succeeded (rosterbot-di00). When it
+      # moved before the deploy, every task launched in between ran the new binary
+      # on the OLD task definition, so a commit that added a required env var
+      # failed there (2026-10-29, a 159s window), and a failed deploy left :latest
+      # on an image whose infra never shipped (build 340). Now a failed deploy stops the
+      # phase above and :latest stays on the previous image.
+      # The layers are already in ECR from the $TAG push, so this is quick. It
+      # stays ahead of the steps below: the projection-site render needs it, and
+      # an unrelated dashboard failure must not hold the image back.
+      # TestBuildspec_MovesLatestOnlyAfterCdkDeploy pins the order.
+      - docker push "$ECR_URI:latest"
       # Fail EXPLICITLY, naming exactly what's missing, if the deploy above
       # did not leave a usable outputs file (rosterbot-udd). Before this, a
       # missing file or key surfaced three steps later as a bare

@@ -35,28 +35,33 @@ CDK_DEPLOY_RETRY_BACKOFF_SECONDS="${CDK_DEPLOY_RETRY_BACKOFF_SECONDS:-30}"
 
 # is_concurrent_update_failure <logfile>
 #
-# True iff the captured deploy output carries one of the known signatures of
+# True iff the captured deploy output carries the known signature of
 # a CloudFormation stack already being mutated by another build. Exposed as
 # its own function (rather than inlined in the loop below) so it can be
 # exercised directly against canned log text — the retry decision is the
 # part that must never silently drift, so it needs a test that reads this
 # exact matcher rather than one that greps buildspec.yml's prose.
 #
-# The list is deliberately over-inclusive rather than keyed to one exact
-# CloudFormation error string: the CDK CLI surfaces CloudFormation's message
-# TEXT far more often than a named exception class (e.g. "is in
-# UPDATE_IN_PROGRESS state and can not be updated"), and the exact wording
-# has already been observed to vary (can not / cannot, IN_PROGRESS state vs
-# "is currently being updated", the SDK's own OperationInProgressException /
-# ResourceConflictException). Matching broadly is safe here because the
-# failure mode on the other side of a false match is just one more retry
-# attempt against a deploy that was going to fail again anyway for a
-# different reason — it still exits non-zero once attempts are exhausted.
+# It matches ONE sentence, CloudFormation's own refusal of the second
+# UpdateStack: "Stack:<arn> is in UPDATE_IN_PROGRESS state and can not be
+# updated." All 8 lock failures in the CodeBuild log history (2026-08-06 to
+# 2026-12-13) use that sentence. Only the prefix varies, because the cdk CLI
+# changes it, so the pattern ignores the prefix. The state is any
+# ..._IN_PROGRESS one: another build's create, rollback or cleanup is the same
+# lock. ROLLBACK_COMPLETE and the other settled states are excluded, because
+# they need an operator and no wait clears them.
+#
+# Do not widen this to the bare state names. Non-TTY `cdk deploy` prints one
+# UPDATE_IN_PROGRESS or CREATE_IN_PROGRESS row per resource, so the bare names
+# match EVERY deploy that reached CloudFormation, including a real failure
+# (build 249, kept as testdata/cdk_deploy_real_failure.log). A false match is
+# NOT safe: it runs the broken deploy, and its rollback, up to 5 times with
+# 5 minutes of sleep in total, and delays the red build by that long
+# (rosterbot-b8q5). A missed lock is the cheaper error: the build fails loudly
+# and a re-run fixes it.
 is_concurrent_update_failure() {
   local logfile="$1"
-  grep -qE \
-    'UPDATE_IN_PROGRESS|CREATE_IN_PROGRESS|_IN_PROGRESS state|is currently being updated|OperationInProgressException|ResourceConflictException|cannot be updated|can not be updated' \
-    "$logfile"
+  grep -qE 'is in [A-Z_]+_IN_PROGRESS state and (can not|cannot) be updated' "$logfile"
 }
 
 # cdk_deploy_with_retry <logfile> -- <command...>
