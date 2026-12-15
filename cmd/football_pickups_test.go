@@ -465,7 +465,7 @@ func TestWriteFirstBaseline(t *testing.T) {
 	t.Run("dry-run prints its own line INSTEAD of claiming a write", func(t *testing.T) {
 		snap, arch := newMemBlob(), &memArchive{}
 		var out bytes.Buffer
-		if err := writeFirstBaseline(&out, true, cur.CapturedAt, cur, snap, arch.provider(nil)); err != nil {
+		if err := writeFirstBaseline(&out, true, "no prior capture", cur.CapturedAt, cur, snap, arch.provider(nil)); err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(out.String(), "wrote baseline") || !strings.Contains(out.String(), "(dry-run)") || !strings.Contains(out.String(), "not written") {
@@ -478,7 +478,7 @@ func TestWriteFirstBaseline(t *testing.T) {
 	t.Run("a real run writes both and then says so", func(t *testing.T) {
 		snap, arch := newMemBlob(), &memArchive{}
 		var out bytes.Buffer
-		if err := writeFirstBaseline(&out, false, cur.CapturedAt, cur, snap, arch.provider(nil)); err != nil {
+		if err := writeFirstBaseline(&out, false, "no prior capture", cur.CapturedAt, cur, snap, arch.provider(nil)); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(out.String(), "wrote baseline of 1 players") || len(arch.dirs) != 1 || snap.publishes != 1 {
@@ -488,13 +488,61 @@ func TestWriteFirstBaseline(t *testing.T) {
 	t.Run("a failed write never claims success", func(t *testing.T) {
 		snap, arch := newMemBlob(), &memArchive{err: errors.New("s3 down")}
 		var out bytes.Buffer
-		if err := writeFirstBaseline(&out, false, cur.CapturedAt, cur, snap, arch.provider(nil)); err == nil {
+		if err := writeFirstBaseline(&out, false, "no prior capture", cur.CapturedAt, cur, snap, arch.provider(nil)); err == nil {
 			t.Fatal("want the archive error")
 		}
 		if strings.Contains(out.String(), "wrote baseline") || snap.publishes != 0 {
 			t.Errorf("out=%q publishes=%d", out.String(), snap.publishes)
 		}
 	})
+}
+
+// A baseline older than maxBaselineAge (the off-season, a long outage) is last
+// season's depth chart: diffing against it would report every starter who
+// moved since. It is treated as a first run (rosterbot-34g6).
+func TestStartFromBaseline(t *testing.T) {
+	now := time.Date(2026, 10, 15, 15, 15, 0, 0, time.UTC)
+	cases := []struct {
+		name     string
+		found    bool
+		age      time.Duration
+		dryRun   bool
+		wantDone bool
+		wantOut  []string
+	}{
+		{"no prior capture", false, 0, false, true, []string{"no prior capture", "wrote baseline", "alerted nothing"}},
+		{"yesterday's capture is diffed", true, 24 * time.Hour, false, false, nil},
+		{"exactly the limit is diffed", true, 14 * 24 * time.Hour, false, false, nil},
+		{"past the limit starts over and says why", true, 14*24*time.Hour + time.Minute, false, true, []string{"2026-10-01", "older than 14 days", "wrote baseline", "alerted nothing"}},
+		{"past the limit under dry-run writes nothing", true, 100 * 24 * time.Hour, true, true, []string{"(dry-run)", "older than 14 days", "not written"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			prev := dynasty.PlayerSnapshot{CapturedAt: now.Add(-c.age)}
+			cur := dynasty.PlayerSnapshot{CapturedAt: now}
+			snap, arch := newMemBlob(), &memArchive{}
+			var out bytes.Buffer
+			done, err := startFromBaseline(&out, c.dryRun, now, cur, prev, c.found, snap, arch.provider(nil))
+			if err != nil || done != c.wantDone {
+				t.Fatalf("done=%v err=%v, want done=%v", done, err, c.wantDone)
+			}
+			wantWrites := 0
+			if c.wantDone && !c.dryRun {
+				wantWrites = 1
+			}
+			if snap.publishes != wantWrites || len(arch.dirs) != wantWrites {
+				t.Errorf("publishes=%d partitions=%v, want %d of each", snap.publishes, arch.dirs, wantWrites)
+			}
+			for _, w := range c.wantOut {
+				if !strings.Contains(out.String(), w) {
+					t.Errorf("output missing %q: %q", w, out.String())
+				}
+			}
+			if !c.wantDone && out.Len() != 0 {
+				t.Errorf("a usable baseline prints nothing here: %q", out.String())
+			}
+		})
+	}
 }
 
 // The run's verdict names every cause, and is nil only when nothing went

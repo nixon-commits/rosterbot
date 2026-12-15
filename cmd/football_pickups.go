@@ -38,7 +38,8 @@ ranked digest per league, sent only when non-empty:
 Public data only: no token. Dedup is one marker per event under
 football/pickups/ (check -> send -> mark); --dry-run sends nothing, marks
 nothing, archives nothing and leaves the snapshot pointer untouched. The
-first run writes a baseline and alerts nothing.
+first run writes a baseline and alerts nothing, and so does a run whose prior
+capture is more than 14 days old (the off-season), which prints the reason.
 
 The snapshot pointer is the diff baseline, so it advances only after a run
 that fully delivered: a failed league, a failed send, or a digest that could
@@ -110,8 +111,12 @@ func runFootballPickups(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("load prior snapshot: %w", err)
 	}
 	archiveWriter := stores.ArchiveWriter
-	if !found {
-		return writeFirstBaseline(os.Stdout, dryRun, now, cur, snapStore, archiveWriter)
+	if done, err := startFromBaseline(os.Stdout, dryRun, now, cur, prev, found, snapStore, archiveWriter); done || err != nil {
+		return err
+	}
+
+	if n, positions := dynasty.UncoveredStarters(prev, cur); n > 0 {
+		fmt.Printf("football-pickups: %d depth-chart starter(s) at %s not judged: the prior capture did not cover the position\n", n, strings.Join(positions, ","))
 	}
 
 	// Soft: a marker store we cannot build disables dedup, not the digest.
@@ -181,19 +186,42 @@ func pickupRunError(leagues int, failed []string, sendFailed int, persistErr err
 // in-memory store (the caller passes statestore.FromEnv().ArchiveWriter).
 type archiveWriterFunc func() (archive.Writer, error)
 
-// writeFirstBaseline handles the run with no prior capture: write the
-// baseline (archive, then pointer) and alert nothing. The claim is printed
+// maxBaselineAge is the oldest capture a run may diff against. discoverLeagues
+// stops an off-season run before any capture, so the pointer ages until the
+// leagues roll over, and the first run afterwards would otherwise diff against
+// last season's depth charts and report every starter who moved since
+// (rosterbot-34g6). Fourteen days clears any missed-run or held-pointer gap
+// that still describes the same depth charts.
+const maxBaselineAge = 14 * 24 * time.Hour
+
+// startFromBaseline handles a run with no USABLE prior capture: none exists,
+// or it is older than maxBaselineAge. Both write a baseline, alert nothing and
+// say why, and done tells the caller to stop. A usable capture returns false
+// and prints nothing.
+func startFromBaseline(out io.Writer, dryRun bool, now time.Time, cur, prev dynasty.PlayerSnapshot, found bool, snapStore lineupapi.BlobStore, archiveWriter archiveWriterFunc) (done bool, err error) {
+	if !found {
+		return true, writeFirstBaseline(out, dryRun, "no prior capture", now, cur, snapStore, archiveWriter)
+	}
+	if now.Sub(prev.CapturedAt) > maxBaselineAge {
+		reason := fmt.Sprintf("the prior capture (%s) is older than %d days", prev.CapturedAt.Format("2006-01-02"), int(maxBaselineAge.Hours()/24))
+		return true, writeFirstBaseline(out, dryRun, reason, now, cur, snapStore, archiveWriter)
+	}
+	return false, nil
+}
+
+// writeFirstBaseline handles the run with no usable prior capture (reason says
+// why): write the baseline (archive, then pointer) and alert nothing. The claim is printed
 // only after the write has landed, and a dry-run prints its own line INSTEAD
 // of the claim, so the output never says a baseline was written that was not.
-func writeFirstBaseline(out io.Writer, dryRun bool, now time.Time, cur dynasty.PlayerSnapshot, snapStore lineupapi.BlobStore, archiveWriter archiveWriterFunc) error {
+func writeFirstBaseline(out io.Writer, dryRun bool, reason string, now time.Time, cur dynasty.PlayerSnapshot, snapStore lineupapi.BlobStore, archiveWriter archiveWriterFunc) error {
 	if dryRun {
-		fmt.Fprintf(out, "football-pickups (dry-run): no prior capture; baseline of %d players not written, alerted nothing\n", len(cur.Players))
+		fmt.Fprintf(out, "football-pickups (dry-run): %s; baseline of %d players not written, alerted nothing\n", reason, len(cur.Players))
 		return nil
 	}
 	if err := persistPickupSnapshot(now, cur, snapStore, archiveWriter, true); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "football-pickups: no prior capture; wrote baseline of %d players and alerted nothing\n", len(cur.Players))
+	fmt.Fprintf(out, "football-pickups: %s; wrote baseline of %d players and alerted nothing\n", reason, len(cur.Players))
 	return nil
 }
 

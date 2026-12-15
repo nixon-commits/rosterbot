@@ -79,3 +79,28 @@ func TestRunFootballPickups_ReturnsTheComposedVerdictLast(t *testing.T) {
 		t.Errorf("4th argument to pickupRunError is %T, want persistErr so a lost archive or pointer write fails the run", call.Args[3])
 	}
 }
+
+// Both baseline rules (no capture, too old a capture) live in
+// startFromBaseline; a run that skipped it would diff against nothing or
+// against last season.
+func TestRunFootballPickups_AsksStartFromBaselineBeforeDetecting(t *testing.T) {
+	fn := parseCmdFunc(t, "football_pickups.go", "runFootballPickups")
+	start, poll := identCallPos(fn, "startFromBaseline"), identCallPos(fn, "pollPickups")
+	if start == token.NoPos || poll == token.NoPos || start > poll {
+		t.Errorf("startFromBaseline at %d, pollPickups at %d: the baseline check must exist and come first", start, poll)
+	}
+}
+
+// identCallPos is the position of the first direct call to name in fn.
+func identCallPos(fn *ast.FuncDecl, name string) token.Pos {
+	pos := token.NoPos
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && pos == token.NoPos {
+			if id, ok := call.Fun.(*ast.Ident); ok && id.Name == name {
+				pos = call.Pos()
+			}
+		}
+		return true
+	})
+	return pos
+}

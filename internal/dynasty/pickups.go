@@ -59,6 +59,13 @@ func bundlePlayer(bundle *statsguy.Bundle, id string) (statsguy.Player, bool) {
 // who were not at order 1 on the same club in prev: lower, unlisted, absent,
 // or on another club. Order is (position, name, id) so a digest is stable.
 //
+// "Absent" counts only when prev covered the player's position. The captures
+// are filtered to the union of every discovered league's slots, so a league
+// that adds a K slot makes every kicker absent from prev at once, and reading
+// that as a change floods the digest with every #1 kicker (rosterbot-34g6).
+// The skip costs one diff: the next baseline covers the position.
+// UncoveredStarters counts what it skipped.
+//
 // It returns nil unless BOTH captures carry depth data. The player dump is
 // cached for 24 h, so a capture built from a cache entry the previous binary
 // wrote has order 0 for every player; diffing the next real capture against
@@ -79,6 +86,9 @@ func DetectRoleChanges(prev, cur PlayerSnapshot, rostered map[string]bool, bundl
 		before, had := prev.Players[id]
 		if had && before.DepthChartOrder == 1 && before.Team == p.Team {
 			continue // already the starter there
+		}
+		if !had && !prev.covers(p) {
+			continue // prev did not look at this position
 		}
 		rc := RoleChange{PlayerID: id, Name: p.Name, Team: p.Team, Position: p.Position, DepthChartPosition: p.DepthChartPosition}
 		if had {
@@ -107,6 +117,22 @@ func DetectRoleChanges(prev, cur PlayerSnapshot, rostered map[string]bool, bundl
 		return out[i].PlayerID < out[j].PlayerID
 	})
 	return out
+}
+
+// UncoveredStarters counts cur's depth-chart starters that DetectRoleChanges
+// cannot judge because prev did not cover their position, and names those
+// positions in order. The caller prints it: without the count, a role=0 caused
+// by the skip reads exactly like a quiet day.
+func UncoveredStarters(prev, cur PlayerSnapshot) (n int, positions []string) {
+	set := map[string]bool{}
+	for id, p := range cur.Players {
+		if _, had := prev.Players[id]; had || p.DepthChartOrder != 1 || prev.covers(p) {
+			continue
+		}
+		n++
+		set[p.Position] = true
+	}
+	return n, sortedPositions(set)
 }
 
 // pickupOverlap is how far behind the baseline DetectDrops looks. It must be

@@ -127,3 +127,13 @@ func TestPlayerSnapshot_WireFormatIsCompactAndUTC(t *testing.T) {
 		}
 	}
 }
+
+// The position set is recorded so the next diff can tell a player who was not
+// on a club from a player whose position this capture did not look at. Sorted,
+// so an unchanged set archives as unchanged bytes.
+func TestBuildPlayerSnapshot_RecordsTheSortedPositionSet(t *testing.T) {
+	snap := BuildPlayerSnapshot(t0, nil, map[string]bool{"WR": true, "K": true, "QB": true, "TE": false})
+	if got := strings.Join(snap.Positions, ","); got != "K,QB,WR" {
+		t.Errorf("Positions = %q, want K,QB,WR", got)
+	}
+}
