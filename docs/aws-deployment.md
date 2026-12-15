@@ -9,7 +9,7 @@ spec `docs/superpowers/specs/2026-06-15-aws-migration-design.md` for rationale.
 - **ECR** `rosterbot` — container image (Go binary + chromium + aws-cli), ARM64.
 - **ECS Fargate** — one shared task definition (`bot` container, 1 vCPU / 2 GB, ARM64/Graviton), plus `OffersTask`: the same container options and roles with one extra secret, `SLEEPER_TOKEN`, used only by the `FootballOffers` schedule so no other job carries the operator's Sleeper session token (`infra/sleeper_token_test.go` pins that).
   Each run syncs state to/from S3 via `entrypoint.sh`, then runs `rosterbot <command>`.
-- **EventBridge rules** — 20 schedule rules (1:1 port of the old GitHub Actions crons, UTC, plus `ProjectionSite`, `Archive`, `TeamValues`, `Shadow`, `VersionCheck`, `ProjectionReports`, `FootballValues`, `FootballTrades`, `FootballOffers`, `FootballPickups`, and `LineupMatchup` — the once-daily `optimize --matchup` future-day pass split off the hourly `Lineup` job, rosterbot-cem), plus two notification rules (`BuildNotifyRule`, `TaskFailRule`) that both target the `OpsNotify` Lambda
+- **EventBridge rules** — 21 job schedule rules (1:1 port of the old GitHub Actions crons, UTC, plus `ProjectionSite`, `Archive`, `ArchiveCatchUp`, `TeamValues`, `Shadow`, `VersionCheck`, `ProjectionReports`, `FootballValues`, `FootballTrades`, `FootballOffers`, `FootballPickups`, and `LineupMatchup` — the once-daily `optimize --matchup` future-day pass split off the hourly `Lineup` job, rosterbot-cem), plus two notification rules (`BuildNotifyRule`, `TaskFailRule`) that both target the `OpsNotify` Lambda
 - **S3 state bucket** (`infrastack-statebucket…`) — prefixes `cache/`, `session/`, `claims/`, `backtest/` (projection snapshots, synced by the entrypoint), `analysis/grades/` (Graded Snapshots, NDJSON, written by `grade`), `analysis/team-values/` (Team Value Store, NDJSON, written daily by `team-values`), `lineup/` (read-only API JSON, published per-key by the hourly `optimize` run), `athena-results/`.
 - **Lineup + control API** — a Go Lambda (`LineupApi`) behind a **Function URL** (output `LineupApiUrl`). Routes: `GET /v1/lineup/today` (from `lineup/today.json`), `GET /v1/runs` + `GET /v1/runs/{id}` (the run ledger under `runledger/`, split out from `runs/` in rosterbot-432 so listing no longer pages past per-run output blobs), and `POST /v1/jobs/{name}` (launches the existing Fargate task via `ecs:RunTask`, command overridden, `RUN_TRIGGER=manual`). Auth is a Bearer token in SSM (`/rosterbot/ROSTERBOT_API_TOKEN`), enforced in the function (Function URL auth type `NONE`). IAM is least-privilege: read `lineup/*`+`runledger/*`+`runs/*` (the last for per-run captured output), `ssm:GetParameter` on the token, `ecs:RunTask` on the task def, `iam:PassRole` on the task/execution roles. Tasks it launches use a dedicated egress-only SG (`TaskSg`) in the default VPC's public subnets. See the README "Lineup HTTP API" section for the contract.
 
@@ -47,7 +47,7 @@ spec `docs/superpowers/specs/2026-06-15-aws-migration-design.md` for rationale.
   - **Backfilling** is *not* a deploy. A copy landing at `analysis/grades/user=<uid>/dt=YYYY-MM-DD/system=depthcharts-ros/grades.ndjson` matches the existing template verbatim, so Athena picks it up with no stack change at all — it is an `aws s3 cp` from the tenant-scoped copy (**not** from the frozen orphan).
 
   **But do not backfill without deciding what it does to the system comparison first.** `Legacy` is derived from the KEY, not stored in the row: `SystemAndOriginFromKey` returns `legacy=false` for any key carrying a `system=` segment. So a backfilled object becomes indistinguishable from a real capture, `dropLegacy` stops excluding it, and `rankSystems` silently re-pools exactly the 14 pre-challenger days described above — moving depthcharts-ros' reported MAE back toward 5.0457 from its real 5.1007. That is a reported model-accuracy number changing with nothing in the diff to explain it, which is a worse outcome than the visible gap this section documents. If the backfill is ever done, `Legacy` has to stop being key-derived first.
-- **Retention** — the state bucket has versioning **enabled**, so `cache/` overwrites are retained as noncurrent versions (cache history). `backtest/` and `analysis/` are append-only and never expired. Nothing in the stack deletes analysis data; a cost-control lifecycle rule to expire old noncurrent `cache/` versions can be added later if needed.
+- **Retention** — the state bucket has versioning **enabled**, so `cache/` overwrites are retained as noncurrent versions (cache history). `backtest/` and `analysis/` are append-only and never expired. Nothing in the stack deletes analysis data. Four rules delete other data: noncurrent `cache/` versions after 14 days, all other noncurrent versions after 30 days, `opsalert/` markers after 30 days, and `athena-results/` after 30 days (a query makes its result again). **`runledger/` has no rule on purpose** (operator decision, 2026-12-15, rosterbot-a4vn): audits and season reviews read it, and at about 2 MB an expiry would delete history and save nothing. `TestStateBucket_ExpiresOnlyTheAgreedLivePrefixes` pins the list. Build logs expire after one year (`BuildLogs`).
   The `cache/` prefix is written **per-key, live by the bot** via `cache.Store` (the s3 adapter,
   selected when `STATE_BUCKET` is set) — not bulk-synced by the entrypoint. `session/` (chromedp
   cookie) and `claims/` (ledger+cursor) are still bulk-synced by `entrypoint.sh`. Clear the cache
@@ -302,9 +302,13 @@ aws ssm put-parameter --name /rosterbot/PUSHOVER_API_TOKEN --type SecureString -
 
 ---
 
-## Pending one-time steps (not yet done)
+## One-time setup (complete; keep for a rebuild)
 
-### A. Clear the new-account block (REQUIRED before any task runs)
+The current account has passed every step except step 0 of section B, which a public repository
+does not need. Use this section only for a new account, after CodeBuild loses its GitHub
+connection, or when the repository goes private.
+
+### A. Clear the new-account block
 
 New AWS accounts get an automated identity/billing review that returns
 `BlockedException: Your account is currently blocked` on `RunTask`. To clear:
@@ -319,8 +323,9 @@ Verify cleared by re-running any `aws ecs run-task` above (expect a task ARN, no
 
 ### B. Enable CodeBuild (GitHub → AWS)
 
-CodeBuild's GitHub webhook source needs a one-time source credential, and **the repository is
-private, so the credential must be able to read private repositories**: a classic PAT with `repo`
+CodeBuild's GitHub webhook source needs a one-time source credential. The repository is public as
+of 2026-12-15. **If it goes private, the credential must be able to read private repositories**: a
+classic PAT with `repo`
 (not only `public_repo`) plus `admin:repo_hook`, or a fine-grained PAT with this repository
 selected and Contents: read + Webhooks: read/write. `aws codebuild list-source-credentials` shows
 only the ARN and auth type, never the token or its scope, and a re-import reuses the ARN — so
@@ -330,7 +335,8 @@ phase after a change does.
 1. AWS console → CodeBuild → **Create project** (or Settings) → connect to GitHub via OAuth
    **once** (this stores the source credential account-wide), then cancel the wizard. *Or*
    import a GitHub PAT: `aws codebuild import-source-credentials --server-type GITHUB --auth-type PERSONAL_ACCESS_TOKEN --token <PAT>`.
-0. (Separate from, and far narrower than, the source credential.) Create the build-drift
+0. (Only for a private repository. Separate from, and far narrower than, the source credential.
+   On 2026-12-15 the parameter did not exist and the check read anonymously without error.) Create the build-drift
    check's read token — a fine-grained PAT with **this repository only** and **Contents: read** —
    and store it: `aws ssm put-parameter --name /rosterbot/GITHUB_READ_TOKEN --type SecureString --value <PAT> --region us-west-1`.
    Without it the check reads anonymously, which a private repository answers with 404, and
@@ -343,28 +349,11 @@ phase after a change does.
 3. Push a commit to `main`; confirm a build appears in CodeBuild and a new image lands in ECR
    (`aws ecr describe-images --repository-name rosterbot --region us-west-1`).
 
-### C. Cutover — flip AWS on, retire GitHub Actions
+### C. Schedules and the build project: two flags with opposite defaults
 
-Do this only after the block is cleared and at least `optimize`, `waivers`, `claims` have been
-hand-run on Fargate and verified (compare their Pushover output to the GHA twins).
+The cutover from GitHub Actions occurred on 2026-06-16. The old workflows are gone.
 
-1. **Parallel-run check (2–3 days):** hand-run each job, watch CloudWatch + Pushover.
-2. **Atomic swap** — enable AWS schedules and retire GHA in the same change window:
-   ```bash
-   cd infra && cdk deploy --all -c schedulesEnabled=true -c enableBuild=true --require-approval never
-   ```
-   From `main` — a branch deploy of this is reverted by the next merge (see *Common operations*).
-   ```bash
-   git rm .github/workflows/lineup.yml .github/workflows/prospects.yml \
-          .github/workflows/gs-check.yml .github/workflows/transactions.yml \
-          .github/workflows/waivers.yml .github/workflows/claims.yml \
-          .github/workflows/recap.yml .github/workflows/backtest.yml
-   ```
-3. **Turn off GitHub Pages** (Settings → Pages → Source: None) — recap now serves from CloudFront.
-4. **Update docs** — point `README.md` / `CLAUDE.md` GHA sections at this runbook.
-5. Confirm the first scheduled AWS run of each job fires and notifies as expected.
-
-> Post-cutover, schedules are **ENABLED by default** — a plain `cdk deploy --all` keeps the 8 jobs
+> Post-cutover, schedules are **ENABLED by default** — a plain `cdk deploy --all` keeps the jobs
 > running. To pause everything, deploy with `-c schedulesEnabled=false` (explicit kill switch).
 > `enableBuild` is the opposite polarity and reads as a trap now that CodeBuild is live: it
 > defaults **off**, so a deploy omitting `-c enableBuild=true` does not leave CI absent, it
@@ -380,7 +369,7 @@ SSM params and state survive, so a later `cdk deploy --all -c enableBuild=true` 
 experiments, and do the restore from `main` — see the warning under *Common operations*.
 
 **Winter 2026-27 posture (decided 2026-10-13): leave it running.** Measured that day, two
-weeks into the off-season: 32 task launches a day, of which 20 are stopped by the season gate
+weeks into the off-season (see the 2026-12-15 update below for newer numbers): 32 task launches a day, of which 20 are stopped by the season gate
 within seconds (15 `optimize`, plus grade, gs-check, shadow, prospects, waivers) and 12 do
 year-round work (football-values, four football-trades polls, archive, transactions, claims,
 team-values, both projection-site renders, version-check). Gross run rate about $5.60/month:
@@ -395,7 +384,15 @@ S3 bloat; "Net spend after credits" at $5 has no filter and fires only when mone
 leaves the account, which is what the credits running out looks like. The remaining credit
 balance and its expiry are visible only in the console (Billing → Credits); no API reports them.
 
-Two things the measurement settled, for whoever revisits this:
+**Update, measured 2026-12-15.** The baseline above is older than three football jobs and the
+archive catch-up. On 2026-12-14 the ledger shows 68 launches. The season gate stopped 21 of them.
+The other 47 did work: 24 `football-offers` (hourly), 9 `archive --catch-up`, 4 `football-trades`
+and 10 jobs that ran one time. Gross usage was $6.00 in October and $7.14 in November, against the
+$10 budget. The growth is in the two lines that follow the launch count: S3 went from $1.39 to
+$2.04 and Fargate from $1.09 to $1.54. The other November lines are CloudWatch $1.58, the KMS key
+$1.02, Route 53 $0.50, ECR $0.23, VPC $0.17 and CodeBuild $0.06.
+
+Two things the October measurement settled, for whoever revisits this:
 
 - Pausing the eight baseball-only schedules for the winter would save about $1/month gross
   (Fargate's one-minute minimum per launch, plus the sync's S3 requests). It is not built. If

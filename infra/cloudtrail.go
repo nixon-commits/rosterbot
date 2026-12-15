@@ -168,6 +168,7 @@ func addCISTrailAlarms(scope constructs.Construct) []string {
 	// and is well past the window in which anyone investigates an alarm. The
 	// trail is the only writer.
 	trailBucket := awss3.NewBucket(scope, jsii.String("CloudTrailBucket"), &awss3.BucketProps{
+		EnforceSSL:        jsii.Bool(true),
 		RemovalPolicy:     awscdk.RemovalPolicy_DESTROY,
 		AutoDeleteObjects: jsii.Bool(true),
 		Encryption:        awss3.BucketEncryption_S3_MANAGED,
