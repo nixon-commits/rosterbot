@@ -455,27 +455,35 @@ func noMeasurableDaysReason(s RosterShape) string {
 	}
 }
 
+// NoGSCapRecorded is what stands in for the weekly cap when no counted day
+// recorded one. It is exported because the wire result carries the same words:
+// the dashboard prints values verbatim, so the two surfaces share one string.
+const NoGSCapRecorded = "no cap recorded"
+
 // formatRotationSupply renders the weekly rotation-supply line — the surplus
 // signal the daily FieldedRate cannot carry.
 //
-// It says nothing at all when the GS cap was not tracked. A supply figure with
-// no cap to compare it against invites the reader to supply their own, and the
-// cap is exactly the quantity that moves (Fantrax rescales it for merged
-// periods), so a bare "supplies 15.4 starts/wk" is worse than silence.
+// It prints every week that has a staff to measure, with or without a cap
+// (rosterbot-jyt0.7). Until then it was silent without a cap, so that a reader
+// would not supply their own denominator. The 2026 season showed what that
+// silence costs: the GS gate suppressed nothing in its 26 live days because the
+// roster supplied about 12.4 starts a week against a cap of 12, and the week a
+// roster crosses the cap has to be visible before the gate binds. The old risk
+// is met by naming the missing cap on the line, and by printing no ratio.
+//
+// cmd's rotationToWire must withhold and print in the same cases as this.
 func formatRotationSupply(s RosterShape) string {
 	r := s.Rotation()
 	mean, ok := r.MeanSPCount()
 	if !ok || r.SPRosterDays == 0 {
 		return ""
 	}
-	rate, rateOK := r.SupplyRate()
-	if !rateOK {
-		// No cap recorded: the ratio is the whole point, and a bare
-		// "supplies 15.4 starts/wk" invites the reader to supply their own
-		// denominator for the one quantity that actually moves.
-		return ""
-	}
 	supply, _ := r.SupplyPerWeek()
-	return fmt.Sprintf("\nRotation supply: ~%.1f rosterable SPs → ~%.1f starts/wk against a %d/wk cap (%.0f%%).\nAbove 100%% is rotation the league will not let you deploy.\n",
-		mean, supply, r.GSCap, rate*100)
+	line := fmt.Sprintf("\nRotation supply: ~%.1f rosterable SPs → ~%.1f starts/wk", mean, supply)
+	rate, ok := r.SupplyRate()
+	if !ok {
+		return fmt.Sprintf("%s (%s).\n", line, NoGSCapRecorded)
+	}
+	return fmt.Sprintf("%s against a %d/wk cap (%.0f%%).\nAbove 100%% is rotation the league will not let you deploy.\n",
+		line, r.GSCap, rate*100)
 }

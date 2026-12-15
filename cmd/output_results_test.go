@@ -225,6 +225,70 @@ func TestBacktestToWireResult_MapsRosterShape(t *testing.T) {
 	if got := rot["supply_pct_of_cap"]; got != float64(105) {
 		t.Errorf("supply_pct_of_cap = %v, want 105", got)
 	}
+	if v, ok := rot["gs_cap_status"]; ok {
+		t.Errorf("gs_cap_status = %v present with a recorded cap", v)
+	}
+}
+
+// TestBacktestJSONDoc_CarriesRotationSupply pins the --json surface, which
+// encodes the full Report rather than the wire result: the Report holds only
+// the raw sp_roster_day_sum, so the computed supply has to be added to it.
+func TestBacktestJSONDoc_CarriesRotationSupply(t *testing.T) {
+	doc := marshalToMap(t, backtestJSONDoc(backtest.Report{
+		Shape: &backtest.RosterShape{DaysWithSnapshot: 7, SPRosterDaySum: 63},
+	}))
+	if _, ok := doc["roster_shape"]; !ok {
+		t.Fatalf("the Report's own fields are gone from the document: %v", doc)
+	}
+	rot := childObject(t, doc, "rotation_supply")
+	if rot["supply_starts_per_week"] != 12.6 || rot["gs_cap_status"] != backtest.NoGSCapRecorded {
+		t.Errorf("rotation_supply without a cap = %v", rot)
+	}
+
+	doc = marshalToMap(t, backtestJSONDoc(backtest.Report{
+		Shape: &backtest.RosterShape{DaysWithSnapshot: 7, SPRosterDaySum: 63, GSCapMin: 12, GSCapMax: 12},
+	}))
+	if rot := childObject(t, doc, "rotation_supply"); rot["supply_pct_of_cap"] != float64(105) {
+		t.Errorf("rotation_supply with a cap = %v, want 105%%", rot)
+	}
+
+	// --skip-projections leaves Shape nil: nothing measured, nothing sent.
+	if _, ok := marshalToMap(t, backtestJSONDoc(backtest.Report{}))["rotation_supply"]; ok {
+		t.Error("rotation_supply present with no roster shape")
+	}
+}
+
+// TestRotationSupply_StdoutAndWireAgree pins the rule rotationToWire documents:
+// for one window, the two surfaces show the figure together or not at all, and
+// name a missing cap together or not at all.
+func TestRotationSupply_StdoutAndWireAgree(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		shape               backtest.RosterShape
+		wantShown, wantNoGS bool
+	}{
+		{"cap", backtest.RosterShape{DaysWithSnapshot: 7, SPRosterDaySum: 63, GSCapMin: 12, GSCapMax: 12}, true, false},
+		{"no cap", backtest.RosterShape{DaysWithSnapshot: 7, SPRosterDaySum: 63}, true, true},
+		{"no starters", backtest.RosterShape{DaysWithSnapshot: 7, GSCapMax: 12}, false, false},
+		{"no counted day", backtest.RosterShape{GSCapMax: 12}, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			text := backtest.FormatRosterShape(tt.shape)
+			wire := rotationToWire(tt.shape.Rotation())
+			if got := strings.Contains(text, "Rotation supply:"); got != tt.wantShown {
+				t.Errorf("stdout shows rotation supply = %v, want %v", got, tt.wantShown)
+			}
+			if got := wire != nil; got != tt.wantShown {
+				t.Errorf("wire carries rotation supply = %v, want %v", got, tt.wantShown)
+			}
+			if got := strings.Contains(text, backtest.NoGSCapRecorded); got != tt.wantNoGS {
+				t.Errorf("stdout names the missing cap = %v, want %v", got, tt.wantNoGS)
+			}
+			if got := wire != nil && wire.GSCapStatus == backtest.NoGSCapRecorded; got != tt.wantNoGS {
+				t.Errorf("wire names the missing cap = %v, want %v", got, tt.wantNoGS)
+			}
+		})
+	}
 }
 
 // TestBacktestToWireResult_ShapeWithholdsUnmeasurableFigures pins the two
@@ -233,8 +297,8 @@ func TestBacktestToWireResult_MapsRosterShape(t *testing.T) {
 //
 // A side with no deployable value renders as 0% — total failure — where the
 // truth is that there was nothing to measure. And a rotation supply with no
-// recorded game-start cap renders a starts-per-week figure whose denominator
-// the reader would then invent.
+// recorded game-start cap must omit the cap and the ratio and say why, never
+// send either as 0.
 func TestBacktestToWireResult_ShapeWithholdsUnmeasurableFigures(t *testing.T) {
 	rep := backtest.Report{
 		Shape: &backtest.RosterShape{
@@ -266,8 +330,24 @@ func TestBacktestToWireResult_ShapeWithholdsUnmeasurableFigures(t *testing.T) {
 	if got := pitchers["rostered_player_days"]; got != float64(13) {
 		t.Errorf("pitcher rostered_player_days = %v, want 13", got)
 	}
-	if _, ok := shape["rotation_supply"]; ok {
-		t.Errorf("rotation_supply present with no recorded GS cap: %v", shape["rotation_supply"])
+	// Rotation supply is sent without a cap (rosterbot-jyt0.7), and the missing
+	// cap is stated in words. The dashboard prints keys and values verbatim, so
+	// a 0 cap or a 0% ratio would read as a measurement, and a silent omission
+	// would leave a bare supply figure with no explanation.
+	rot := childObject(t, shape, "rotation_supply")
+	if got := rot["supply_starts_per_week"]; got != 12.6 {
+		t.Errorf("supply_starts_per_week = %v, want 12.6", got)
+	}
+	if got := rot["mean_sp_count"]; got != float64(9) {
+		t.Errorf("mean_sp_count = %v, want 9", got)
+	}
+	if got := rot["gs_cap_status"]; got != backtest.NoGSCapRecorded {
+		t.Errorf("gs_cap_status = %v, want %q", got, backtest.NoGSCapRecorded)
+	}
+	for _, k := range []string{"gs_cap_per_week", "supply_pct_of_cap"} {
+		if v, ok := rot[k]; ok {
+			t.Errorf("%s = %v present with no recorded GS cap", k, v)
+		}
 	}
 	if _, ok := shape["gs_cap_max_per_week"]; ok {
 		t.Errorf("gs_cap_max_per_week present with GS tracking off; 0 reads as a cap of none")

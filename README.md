@@ -331,6 +331,8 @@ projected value each side of the roster actually fielded, against the league's
 slot counts and weekly game-start cap. Each side is normalized against its own
 owned value, so the two rates are comparable without reducing to the slot ratio.
 Days whose snapshots predate roster-status capture are excluded and named.
+A **rotation supply** line compares the starts your staff supplies in a week with
+the weekly cap. It prints every week, and says `no cap recorded` when there is none.
 
 </details>
 

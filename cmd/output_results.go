@@ -111,29 +111,50 @@ func fieldedPct(s backtest.SideShape) *float64 {
 	return &p
 }
 
+// backtestJSONDoc is the `backtest --json` document: the full Report, plus the
+// rotation supply computed from it. The Report itself holds only the raw
+// day sum. rotationToWire supplies the object, so --json, the wire result and
+// the text report cannot disagree about when it is present.
+func backtestJSONDoc(rep backtest.Report) any {
+	doc := struct {
+		backtest.Report
+		Rotation *jobwire.BacktestRotationOut `json:"rotation_supply,omitempty"`
+	}{Report: rep}
+	if rep.Shape != nil {
+		doc.Rotation = rotationToWire(rep.Shape.Rotation())
+	}
+	return doc
+}
+
 // rotationToWire carries the weekly rotation-supply view, and returns nil in
-// exactly the cases formatRotationSupply prints nothing: no counted day, no
-// SP-eligible pitcher carried, or no recorded game-start cap. Keeping those
-// conditions identical is the point — a reader comparing the stdout report
-// against the dashboard for one run must not find a figure in one and not the
-// other, and a supply figure without its cap is a ratio the reader would
-// complete themselves.
+// exactly the cases formatRotationSupply prints nothing: no counted day, or no
+// SP-eligible pitcher carried. Keeping those conditions identical is the point —
+// a reader comparing the stdout report against the dashboard for one run must
+// not find a figure in one and not the other.
+//
+// A missing game-start cap is not one of those cases (rosterbot-jyt0.7). Both
+// surfaces then show the supply with the same words for the missing cap, so the
+// figure is visible every week and the reader is never left to complete the
+// ratio. TestRotationSupply_StdoutAndWireAgree pins the agreement.
 func rotationToWire(r backtest.RotationSupply) *jobwire.BacktestRotationOut {
 	mean, ok := r.MeanSPCount()
 	if !ok || r.SPRosterDays == 0 {
 		return nil
 	}
-	rate, ok := r.SupplyRate()
-	if !ok {
-		return nil
-	}
 	supply, _ := r.SupplyPerWeek()
-	return &jobwire.BacktestRotationOut{
+	out := &jobwire.BacktestRotationOut{
 		MeanSPCount:         round1(mean),
 		SupplyStartsPerWeek: round1(supply),
-		GSCapPerWeek:        r.GSCap,
-		SupplyPctOfCap:      pctOf(rate),
 	}
+	rate, ok := r.SupplyRate()
+	if !ok {
+		out.GSCapStatus = backtest.NoGSCapRecorded
+		return out
+	}
+	pct := pctOf(rate)
+	out.GSCapPerWeek = r.GSCap
+	out.SupplyPctOfCap = &pct
+	return out
 }
 
 // pctOf converts a 0..1 rate to a percentage rounded to one decimal.
