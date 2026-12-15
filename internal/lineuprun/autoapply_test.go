@@ -3,6 +3,8 @@ package lineuprun
 import (
 	"strings"
 	"testing"
+
+	"github.com/nixon-commits/rosterbot/internal/lineupapi"
 )
 
 // TestAuthorize_RequiresTenantConsent is rosterbot-18wq.
@@ -88,5 +90,30 @@ func TestEmit_AppliesWithConsent(t *testing.T) {
 
 	if len(h.ft.applies) != 1 {
 		t.Fatalf("a consenting tenant's lineup was not applied: %+v", h.ft.applies)
+	}
+}
+
+// TestEmit_AnotherLeagueWritesNoLineup joins the two halves of the limit that
+// rosterbot-2d8z.2 removes: the real run target of a second league, with the
+// stored consent of BOTH leagues on, goes through the real Emit.
+func TestEmit_AnotherLeagueWritesNoLineup(t *testing.T) {
+	u := &lineupapi.User{TeamID: "T1", Memberships: []lineupapi.Membership{
+		{Platform: lineupapi.PlatformFantrax, LeagueID: "L1", TeamID: "T1"},
+		{Platform: lineupapi.PlatformFantrax, LeagueID: "L2", TeamID: "T2", AutoApply: true, ConsentRecorded: true},
+	}}
+	u.SetOriginalAutoApply(true)
+
+	for league, wantWrites := range map[string]int{"L1": 1, "L2": 0} {
+		target, err := lineupapi.ResolveRunTarget(u, "T1", "L1", league)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := newEmitHarness()
+		in := h.inputs([]dateResult{movingResult()}, false)
+		in.Cfg.LeagueID, in.Cfg.TeamID, in.Cfg.AutoApply = target.LeagueID, target.TeamID, target.AutoApply
+		Emit(h.ft, in)
+		if len(h.ft.applies) != wantWrites {
+			t.Errorf("%s: %d lineup writes, want %d", league, len(h.ft.applies), wantWrites)
+		}
 	}
 }

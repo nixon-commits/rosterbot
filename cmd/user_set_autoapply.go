@@ -111,7 +111,7 @@ func setAutoApply(ctx context.Context, users userGetPutter, uid lineupapi.UserID
 		// switch ON — the worst record to bring into existence by typo.
 		return fmt.Errorf("user set-auto-apply: no such user %s", uid)
 	}
-	u.AutoApply = enabled
+	u.SetOriginalAutoApply(enabled)
 	if err := users.PutUser(ctx, u); err != nil {
 		return fmt.Errorf("user set-auto-apply: write %s: %w", uid, err)
 	}

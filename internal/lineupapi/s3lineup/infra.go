@@ -11,6 +11,7 @@ import (
 	"github.com/nixon-commits/rosterbot/internal/analysis"
 	"github.com/nixon-commits/rosterbot/internal/lineupapi"
 	"github.com/nixon-commits/rosterbot/internal/s3blob"
+	"github.com/nixon-commits/rosterbot/internal/statestore/layout"
 )
 
 // InfraStore lists state-bucket prefixes for GET /v1/infra.
@@ -89,7 +90,16 @@ func (s *InfraStore) ListPrefix(ctx context.Context, prefix string) (lineupapi.P
 		m[uid][day] = true
 	}
 
+	// seen counts every key, also the ones that the listing skips, so that the
+	// cap continues to bound the walk.
+	seen := 0
 	err := s.blob.Walk(ctx, prefix, func(o s3blob.Object) bool {
+		seen++
+		if strings.HasPrefix(strings.TrimPrefix(o.Key, prefix), layout.LeagueSegment) {
+			// Another league. This page judges the original one, and a fresh
+			// object of another league must not hide a job that stopped.
+			return seen < maxKeys
+		}
 		out.Objects++
 		out.Bytes += o.Size
 		if o.LastModified.After(out.LastModified) {
@@ -144,7 +154,7 @@ func (s *InfraStore) ListPrefix(ctx context.Context, prefix string) (lineupapi.P
 				subs[rel[:i]] = true
 			}
 		}
-		return out.Objects < maxKeys
+		return seen < maxKeys
 	})
 	if err != nil {
 		return lineupapi.PrefixListing{}, err
@@ -153,12 +163,12 @@ func (s *InfraStore) ListPrefix(ctx context.Context, prefix string) (lineupapi.P
 	out.Partitions = sortedKeys(parts)
 	out.Subkeys = sortedKeys(subs)
 
-	// Objects hits the cap exactly when the callback declined to continue (see
-	// the `return out.Objects < maxKeys` below), which is the only way this
+	// seen hits the cap exactly when the callback declined to continue (see
+	// the `return seen < maxKeys` above), which is the only way this
 	// walk stops before Walk itself runs out of pages. That makes >= maxKeys
 	// the correct truncation test rather than == : a prefix whose true size is
 	// exactly maxKeys would otherwise be misread as cut off.
-	out.Truncated = out.Objects >= maxKeys
+	out.Truncated = seen >= maxKeys
 
 	// A skipped day is a POSITIVE claim — "a marker is the only object under
 	// this day" — and a truncated walk cannot support it. Within a dt= day S3

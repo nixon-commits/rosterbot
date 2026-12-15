@@ -44,8 +44,9 @@ func myLeagues(ctx context.Context) ([]fantrax.AccountLeague, error) {
 // if a connection is verified, so no_team, ambiguous_team and team_claimed
 // speak about that league only. A verified connection with no original team
 // would make every scheduled job start and then fail in AuthorizeRun, because
-// the run path knows one league (rosterbot-2d8z.1.2 changes that). It runs
-// after the verified write for the same reason.
+// each schedule runs the original league only. rosterbot-2d8z.3 runs the other
+// leagues, and it changes this rule at the same time. It runs after the
+// verified write for the same reason.
 //
 // Every problem is printed. Only one is also told to the user: a team that
 // another RosterBot account holds. It is the one problem that does not go away
@@ -135,7 +136,8 @@ func leagueClaims(leagues []fantrax.AccountLeague, originalID string, original t
 				TeamID:      owned[0],
 				DisplayName: names[id],
 				// AutoApply stays false. Consent to write to a league comes
-				// from the user, one league at a time.
+				// from the user, one league at a time. For the original team,
+				// UpsertFantraxMembership puts the user's consent in.
 			})
 		case 0:
 			skipped = append(skipped, fmt.Sprintf("%s (%q): the account has no team in it", id, names[id]))

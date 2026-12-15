@@ -90,7 +90,7 @@ func (cfg Config) handleMe(w http.ResponseWriter, r *http.Request) {
 
 	resp := MeResponse{
 		ID: u.ID, DisplayName: u.DisplayName, Email: u.Email,
-		Role: u.Role, Status: u.Status, AutoApply: u.AutoApply, TeamID: u.TeamID,
+		Role: u.Role, Status: u.Status, AutoApply: u.OriginalAutoApply(), TeamID: u.TeamID,
 		HitterProjection: u.HitterProjection, PitcherProjection: u.PitcherProjection,
 	}
 	// The connection is optional and its absence is ordinary — a user who has
@@ -219,7 +219,7 @@ func (cfg Config) handleSetPreferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.AutoApply != nil {
-		u.AutoApply = *body.AutoApply
+		u.SetOriginalAutoApply(*body.AutoApply)
 	}
 	if body.HitterProjection != nil {
 		u.HitterProjection = *body.HitterProjection
@@ -232,7 +232,7 @@ func (cfg Config) handleSetPreferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"auto_apply":         u.AutoApply,
+		"auto_apply":         u.OriginalAutoApply(),
 		"hitter_projection":  u.HitterProjection,
 		"pitcher_projection": u.PitcherProjection,
 	})

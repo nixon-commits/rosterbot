@@ -25,23 +25,37 @@ Four properties are load-bearing. **The classifier branch requires a cookie AND 
 
 **Connect records the leagues (rosterbot-2d8z.1.1).** After the verified write, `provenRun.recordLeagues` (`cmd/connect_leagues.go`) claims one membership for each baseball league, the original league included. These rules apply:
 
-- **The original league alone decides the connection.** `no_team`, `ambiguous_team` and `team_claimed` keep their meaning, and they speak about the league in `FANTRAX_LEAGUE_ID` only. The run path knows one league. A verified connection with no original team would make every scheduled job start and then fail in `AuthorizeRun` with `no_team`. `rosterbot-2d8z.1.2` must change the run path before this rule can change.
+- **The original league alone decides the connection.** `no_team`, `ambiguous_team` and `team_claimed` keep their meaning, and they speak about the league in `FANTRAX_LEAGUE_ID` only. Each schedule runs the original league only. A verified connection with no original team would make every scheduled job start and then fail in `AuthorizeRun` with `no_team`. `rosterbot-2d8z.3` runs the other leagues, and it changes this rule at the same time.
 - **No league problem fails the connection.** A list that cannot be read, or a claim that the store refuses, is printed in the run log. The user can connect again to repeat it.
 - **The original league uses the proven team**, not the team in the list.
 - **Another league with no team, or with two teams, is skipped** and printed. Connect never takes the first of two teams.
 - **A team that another user holds is skipped.** The user gets one `info` entry in the activity feed that names the leagues. It is not pushed.
-- **Every membership starts with `auto_apply` off.**
+- **Every other league starts with `auto_apply` off.** The original league keeps the user's choice (see below).
 
 The line `connect leagues: N on the account, …` prints on every run that got a list. Without it, an account with one league and a league list that stopped working look the same.
 
 **Storage.** `UserStore.ClaimFantraxMembership` adds one Fantrax league to `User.Memberships`. It uses the same `TEAM#<teamId>` claim as `ClaimTeam`, so a team has one holder. It does not change `User.TeamID`, which stays the team of the original league. `User.UpsertFantraxMembership` decides what a second write keeps: the same team keeps `AutoApply`, and a different team sets it to false. `DeleteUser` releases the claim of every membership team. `ReleaseTeam` (year rollover) also removes the membership of the released team. If a league gets a different team, `ClaimFantraxMembership` releases the claim of the old team after the profile write, unless the profile still uses that team. If the user is deleted during the call, the new claim is removed again.
 
-**Only the original league is `writable`** in `GET /v1/memberships`, because the run path cannot act on another league. `rosterbot-2d8z.1.2` changes this.
+**Only the original league is `writable`** in `GET /v1/memberships`. A run for another league only proposes, and no schedule starts one. `rosterbot-2d8z.3` changes this.
 
 **The claim key has no league id, on purpose.** A Fantrax id is 8 characters that look random plus the creation time in milliseconds, in base 36 (`mxkhny0a` is 2026-12-12 14:07:01 UTC). The 10 team ids of the 2026 league and the 10 of its 2027 renewal have none in common. If two leagues ever had the same team id, connect would skip the second league. It would not give one team to two users.
 
-**The stored `auto_apply` of the original league is not the user's consent.** The run path reads `User.AutoApply`, so `AllMemberships` shows that value for the original team. The stored value stays false. The change that makes the run path read the membership must first copy `User.AutoApply` into it.
+**One run acts on one league (rosterbot-2d8z.1.2).** `lineupapi.ResolveRunTarget` decides the league, the team and the consent. `tenantRunConfig` (`cmd/tenantcreds.go`) puts them in the config before the Fantrax client exists.
 
-**Not done.** The run path still reads the league from `FANTRAX_LEAGUE_ID` and the consent from `User.AutoApply`, so `Membership.AutoApply` gates nothing. The S3 layout has no league segment. No route sets `auto_apply` for one league. Connect does not remove a stored league that Fantrax no longer lists.
+- With no selection, the target is the original league, with the team that connect proved. Each schedule uses this. The command string of a run does not name a league, because `JOB_SCHEDULES` and opsalert match that string.
+- `ROSTERBOT_LEAGUE_ID` selects another league. No schedule and no API route sets it. The team comes from the stored membership. If there is none, or the profile cannot be read, the run stops. It never uses the original league instead.
+- Only `optimize` accepts another league (`checkRunLeague`). The other commands write reports about the complete league, and those stay on the original one. `optimize` does not capture trade offers for another league.
+- **A run for another league only proposes, also when its stored consent is on.** `fetchSlots` skips a slot name that it does not know, so the lineup could be wrong. `rosterbot-2d8z.2` removes this limit in `ResolveRunTarget`.
+
+**Consent of the original league.** Connect used to store `auto_apply` false for it, which was not the user's choice. `Membership.ConsentRecorded` separates the two meanings of a stored false:
+
+- Not recorded: `User.AutoApply` decides. This is the migration, and each read does it. A scheduled run writes nothing to the profile. The next connect or the next choice of the user saves the copy.
+- Recorded: the membership decides.
+- No stored membership: `User.AutoApply` decides, as before.
+- `User.SetOriginalAutoApply` is the one writer. It writes both values, so code from before this change reads the correct one after a revert. That code loses the marker when it writes the profile. `User.AutoApply` then decides again, so the latest choice wins.
+- Consent is off if the profile cannot be read, or if the profile names another team than the one connect proved.
+- `ReleaseTeam` keeps the choice in `User.AutoApply`, so the renewed league of a year rollover gets it.
+
+**Not done.** No job runs another league, and no job writes `pool/league=<id>/` or `roster/league=<id>/`. No route sets `auto_apply` for one league. Connect does not remove a stored league that Fantrax no longer lists.
 
 **Not measured.** How Fantrax lists an account with more than one league, a commissioner with no team, or two teams in one league.
