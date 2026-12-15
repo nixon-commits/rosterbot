@@ -1,6 +1,7 @@
 package lineupapi
 
 import (
+	"errors"
 	"time"
 
 	"github.com/nixon-commits/rosterbot/internal/wiretime"
@@ -22,11 +23,13 @@ const (
 type Membership struct {
 	Platform Platform `json:"platform"`
 
-	// LeagueID is empty for Fantrax, and that is not an omission. The Fantrax
-	// league is a property of the DEPLOYMENT (FANTRAX_LEAGUE_ID, one env var in
-	// internal/config), not of the tenant, so there is no per-tenant value to
-	// put here. Threading config into this package to fill it in would couple
-	// the identity layer to the optimizer's configuration for a display string.
+	// LeagueID is the league on the platform.
+	//
+	// It is empty on ONE entry only: the Fantrax membership that AllMemberships
+	// projects from User.TeamID. That team is in the league of the deployment
+	// (FANTRAX_LEAGUE_ID in internal/config), and this package does not read
+	// that config. Every STORED Fantrax membership has a league id, because
+	// UpsertFantraxMembership refuses one without it (rosterbot-2d8z.1).
 	LeagueID string `json:"league_id,omitempty"`
 
 	// TeamID is the Fantrax team id, or the Sleeper user id that owns a roster
@@ -40,46 +43,193 @@ type Membership struct {
 	// Stored rather than derived from Platform at each call site: a capability
 	// check that is a field read cannot be got wrong by a third platform the
 	// way a repeated string comparison can.
+	//
+	// Of the Fantrax leagues, only the ORIGINAL one is writable for now. The
+	// run path reads one league and one team, so it cannot act on another
+	// league (rosterbot-2d8z.1.2). AllMemberships decides this value. The
+	// stored one is never read.
 	Writable bool `json:"writable"`
+
+	// AutoApply is the user's consent for the bot to WRITE the lineup of this
+	// league. It is false until the user sets it. It has a meaning for Fantrax
+	// only, because no other platform is writable.
+	//
+	// Nothing reads it to authorize a run yet: the run path still reads
+	// User.AutoApply (cmd/tenantcreds.go). Until that path reads the
+	// membership, this field is stored and served, and it gates nothing.
+	//
+	// The stored value for the ORIGINAL team is not the user's consent.
+	// Connect stores false there, and AllMemberships shows User.AutoApply. The
+	// change that makes the run path read this field must first copy
+	// User.AutoApply into it (rosterbot-2d8z.1.2).
+	AutoApply bool `json:"auto_apply,omitempty"`
 
 	AddedAt time.Time `json:"added_at"`
 }
 
+// ErrInvalidMembership reports a Fantrax membership that cannot be stored: the
+// platform is not Fantrax, or the league id or the team id is empty.
+var ErrInvalidMembership = errors.New("lineupapi: invalid fantrax membership")
+
 // AllMemberships returns the tenant's leagues across platforms, Fantrax first.
 //
-// It PROJECTS TeamID rather than reading a stored Fantrax membership. That is
-// the whole trick: callers get one uniform list, while the field the connect
-// flow proves against Fantrax's own MyTeamIDs — and that the store enforces
-// uniqueness on — stays singular and untouched.
+// The order is: the original Fantrax team, then the stored Fantrax leagues,
+// then every other platform.
 //
-// A tenant with no proven team yields no Fantrax entry. An empty TeamID is
+// The original team is PROJECTED from TeamID, not read from a stored
+// membership. Callers get one uniform list, while the field that the connect
+// flow proves against Fantrax's own MyTeamIDs stays singular and untouched.
+// The projected entry takes the user's AutoApply, because that is the consent
+// the run path reads for that team today.
+//
+// If a stored Fantrax membership has the same team, the projection is left
+// out and the stored entry is the only one. Two entries for one team would
+// make a client show the league two times, with two auto-apply values. That
+// entry also takes the user's AutoApply, for the reason above: a stored false
+// would tell the user that the bot does not write to a team it writes to.
+//
+// A tenant with no proven team yields no projected entry. An empty TeamID is
 // "not connected yet", and a membership claiming a league with no team in it
 // would be a fact nobody established.
 func (u *User) AllMemberships() []Membership {
 	out := make([]Membership, 0, len(u.Memberships)+1)
-	if u.TeamID != "" {
+	if u.TeamID != "" && !u.hasStoredFantraxTeam(u.TeamID) {
 		out = append(out, Membership{
-			Platform: PlatformFantrax,
-			TeamID:   u.TeamID,
-			Writable: true,
-			AddedAt:  u.CreatedAt,
+			Platform:  PlatformFantrax,
+			TeamID:    u.TeamID,
+			Writable:  true,
+			AutoApply: u.AutoApply,
+			AddedAt:   u.CreatedAt,
 		})
 	}
 	// append onto a fresh slice, never returning u.Memberships itself — a
 	// caller appending to the result would otherwise write into the record.
 	//
-	// Writable is forced false on the way past rather than trusted from the
-	// store. Only Fantrax, projected above, is writable, and clients read this
-	// field to decide whether to offer a write action — so "the one
-	// constructor always sets it false" being a convention rather than a
-	// guarantee is not good enough. A hand-edited record or a second
-	// constructor added later would otherwise put a true in front of a user.
-	// m is a copy, so the stored membership is untouched.
+	// Writable is set here and is never trusted from the store. It is true
+	// for the original Fantrax team only, the one team the run path acts on. Clients read this field to decide whether to offer a write
+	// action, so "every constructor sets it correctly" being a convention
+	// rather than a guarantee is not good enough. A hand-edited record or a
+	// constructor added later would otherwise put a wrong value in front of a
+	// user. m is a copy, so the stored membership is untouched.
+	for _, m := range u.Memberships {
+		if m.Platform == PlatformFantrax {
+			m.Writable = m.TeamID == u.TeamID
+			if m.Writable {
+				m.AutoApply = u.AutoApply
+			}
+			out = append(out, m)
+		}
+	}
 	for _, m := range u.Memberships {
 		if m.Platform != PlatformFantrax {
 			m.Writable = false
+			m.AutoApply = false
+			out = append(out, m)
 		}
-		out = append(out, m)
+	}
+	return out
+}
+
+func (u *User) hasStoredFantraxTeam(teamID string) bool {
+	for _, m := range u.Memberships {
+		if m.Platform == PlatformFantrax && m.TeamID == teamID {
+			return true
+		}
+	}
+	return false
+}
+
+// UpsertFantraxMembership records one Fantrax league on the profile, in
+// memory. It is the one place that decides what a second write for the same
+// league keeps, so the two stores cannot differ.
+//
+// It does NOT claim the team. UserStore.ClaimFantraxMembership claims the team
+// first and then calls this. A caller that uses this alone skips the
+// ErrTeamTaken rule.
+//
+// For a league that is already stored:
+//   - the display name is replaced, because Fantrax is the authority for it;
+//   - AddedAt is kept;
+//   - AutoApply is kept if the team is the same. A connect that runs again
+//     must not remove a consent that the user gave.
+//   - AutoApply becomes false if the team is different. Consent to write to
+//     one roster is not consent to write to another one.
+//
+// For a new league, AutoApply is the value in m. Callers pass false.
+func (u *User) UpsertFantraxMembership(m Membership) error {
+	if m.Platform != PlatformFantrax || m.LeagueID == "" || m.TeamID == "" {
+		return ErrInvalidMembership
+	}
+	for i, have := range u.Memberships {
+		if have.Platform != PlatformFantrax || have.LeagueID != m.LeagueID {
+			continue
+		}
+		m.AddedAt = have.AddedAt
+		m.AutoApply = have.TeamID == m.TeamID && have.AutoApply
+		u.Memberships[i] = m
+		return nil
+	}
+	if m.AddedAt.IsZero() {
+		m.AddedAt = time.Now().UTC()
+	}
+	u.Memberships = append(u.Memberships, m)
+	return nil
+}
+
+// DropFantraxTeam removes teamID from the profile, in memory: from TeamID, and
+// from the stored Fantrax memberships. It reports whether anything changed. It
+// is the one place that decides what a release removes, so the two stores
+// cannot differ. It does NOT release the team claim; UserStore.ReleaseTeam does.
+func (u *User) DropFantraxTeam(teamID string) bool {
+	if teamID == "" {
+		return false
+	}
+	changed := false
+	if u.TeamID == teamID {
+		u.TeamID = ""
+		changed = true
+	}
+	var kept []Membership
+	for _, m := range u.Memberships {
+		if m.Platform == PlatformFantrax && m.TeamID == teamID {
+			changed = true
+			continue
+		}
+		kept = append(kept, m)
+	}
+	u.Memberships = kept
+	return changed
+}
+
+// FantraxTeamIn returns the team stored for one Fantrax league, or "" if the
+// profile has no membership for it. A store reads it before an upsert to learn
+// which team the upsert replaces.
+func (u *User) FantraxTeamIn(leagueID string) string {
+	for _, m := range u.Memberships {
+		if m.Platform == PlatformFantrax && m.LeagueID == leagueID {
+			return m.TeamID
+		}
+	}
+	return ""
+}
+
+// FantraxTeamIDs returns every Fantrax team this user holds a claim for: the
+// original team, then the team of each stored Fantrax membership, with no
+// duplicates. DeleteUser releases a claim for each one.
+func (u *User) FantraxTeamIDs() []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	add(u.TeamID)
+	for _, m := range u.Memberships {
+		if m.Platform == PlatformFantrax {
+			add(m.TeamID)
+		}
 	}
 	return out
 }
@@ -107,6 +257,7 @@ type MembershipOut struct {
 	TeamID      string        `json:"team_id,omitempty"`
 	DisplayName string        `json:"display_name,omitempty"`
 	Writable    bool          `json:"writable"`
+	AutoApply   bool          `json:"auto_apply"`
 	AddedAt     wiretime.Time `json:"added_at"`
 }
 
@@ -127,6 +278,7 @@ func MembershipsOut(ms []Membership) []MembershipOut {
 			TeamID:      m.TeamID,
 			DisplayName: m.DisplayName,
 			Writable:    m.Writable,
+			AutoApply:   m.AutoApply,
 			AddedAt:     wiretime.New(m.AddedAt),
 		})
 	}

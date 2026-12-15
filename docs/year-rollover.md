@@ -76,7 +76,7 @@ After a renewal, every tenant's stored team is last season's team. Without the r
 **Roll over** (`RolloverTenant`, `internal/lineupapi/rollover.go`) does these steps in this order:
 
 1. It sets the connection to `pending` with no team. From this write on, scheduled runs for the tenant are refused, so no run uses last season's team in the new league.
-2. It releases the old team from the profile and from the team claim (`UserStore.ReleaseTeam`).
+2. It releases the old team from the profile, from the stored league memberships, and from the team claim (`UserStore.ReleaseTeam`).
 3. It starts connect **as the tenant** with the stored credentials. Connect names no team, so it takes the discovery branch and adopts the one team that Fantrax says those credentials control. A tenant who owns several teams gets `ambiguous_team` and chooses.
 
 A tenant who never connected has no stored credentials. The rollover only releases the team, and the tenant's own first connect discovers it. The rollover refuses with 409 while a connect run is in flight.

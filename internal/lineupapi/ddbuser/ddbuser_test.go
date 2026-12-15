@@ -2,6 +2,7 @@ package ddbuser_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -246,6 +247,43 @@ func TestClaimTeam_SurvivesALostVersionRace(t *testing.T) {
 	}
 	if got.TeamID != "team-7" {
 		t.Fatalf("TeamID = %q, want %q — the retried claim did not land", got.TeamID, "team-7")
+	}
+}
+
+// The account is deleted while connect adds a league: DeleteUser completes
+// after the existence check and before the profile update. DeleteUser could not
+// know the new claim, so the claim must not stay with no user to release it.
+// FileUserStore holds a mutex for the full call and cannot reach this.
+func TestClaimFantraxMembership_LeavesNoClaimForADeletedUser(t *testing.T) {
+	ctx := context.Background()
+	api := ddbusertest.New()
+	store := ddbuser.NewWithAPI(api, "test-table")
+	for _, id := range []lineupapi.UserID{"alice", "bob"} {
+		u := &lineupapi.User{ID: id, Email: string(id) + "@example.test", Role: lineupapi.RoleMember, Status: lineupapi.UserActive}
+		if err := store.CreateUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deleted := false
+	api.AfterGetItem = func(pk, sk string) {
+		if deleted || pk != "USER#alice" || sk != "PROFILE" {
+			return
+		}
+		deleted = true
+		if err := store.DeleteUser(ctx, "alice"); err != nil {
+			t.Errorf("DeleteUser: %v", err)
+		}
+	}
+
+	m := lineupapi.Membership{Platform: lineupapi.PlatformFantrax, LeagueID: "lg-2", TeamID: "team-2"}
+	if err := store.ClaimFantraxMembership(ctx, "alice", m); !errors.Is(err, lineupapi.ErrUserConflict) {
+		t.Fatalf("claim for a deleted user = %v, want ErrUserConflict", err)
+	}
+	if !deleted {
+		t.Fatal("the hook never fired; this test proves nothing without the race")
+	}
+	if err := store.ClaimTeam(ctx, "bob", "team-2"); err != nil {
+		t.Fatalf("bob's claim = %v, want nil: the claim belongs to nobody", err)
 	}
 }
 

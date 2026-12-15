@@ -12,6 +12,7 @@ import (
 	"github.com/chromedp/cdproto/network"
 	"github.com/pmurley/go-fantrax/auth_client"
 
+	"github.com/nixon-commits/rosterbot/internal/fantrax"
 	"github.com/nixon-commits/rosterbot/internal/lineupapi"
 )
 
@@ -28,6 +29,13 @@ type postAuthConns struct {
 	claimErr error
 	putErr   error
 	claimed  []string // every team ClaimTeam was asked for, in order
+
+	// leagueErr makes ClaimFantraxMembership fail for one league id.
+	// memberships is every claim that succeeded, in order. putsAtClaim is how
+	// many connection records existed when the first claim arrived.
+	leagueErr   map[string]error
+	memberships []lineupapi.Membership
+	putsAtClaim int
 
 	// getErr, when set, makes GetConnection fail outright — the "we could not
 	// even read the record" case (rosterbot-spb9), distinct from conn == nil
@@ -59,6 +67,17 @@ func (c *postAuthConns) ClaimTeam(_ context.Context, _ lineupapi.UserID, teamID 
 	return c.claimErr
 }
 
+func (c *postAuthConns) ClaimFantraxMembership(_ context.Context, _ lineupapi.UserID, m lineupapi.Membership) error {
+	if err := c.leagueErr[m.LeagueID]; err != nil {
+		return err
+	}
+	if len(c.memberships) == 0 {
+		c.putsAtClaim = len(c.put)
+	}
+	c.memberships = append(c.memberships, m)
+	return nil
+}
+
 func (c *postAuthConns) GetUser(context.Context, lineupapi.UserID) (*lineupapi.User, bool, error) {
 	return nil, false, nil
 }
@@ -74,15 +93,19 @@ func provenLogin(lineupapi.FantraxCreds) loginEvidence {
 func postAuthDeps(t *testing.T, conns *postAuthConns, feed *memFeed, out *bytes.Buffer) connectDeps {
 	t.Helper()
 	return connectDeps{
-		conns:  conns,
-		opener: stubOpener{},
-		sealer: stubSealer{},
-		login:  provenLogin,
-		teams:  func() ([]lineupapi.OwnedTeam, error) { return []lineupapi.OwnedTeam{{ID: "tenant-team"}}, nil },
-		feed:   feed,
-		push:   func(string) { t.Error("a post-auth failure pushed to the operator's phone") },
-		out:    out,
-		now:    func() time.Time { return time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC) },
+		conns:    conns,
+		opener:   stubOpener{},
+		sealer:   stubSealer{},
+		login:    provenLogin,
+		teams:    func() ([]lineupapi.OwnedTeam, error) { return []lineupapi.OwnedTeam{{ID: "tenant-team"}}, nil },
+		leagueID: "lg1",
+		leagues: func(context.Context) ([]fantrax.AccountLeague, error) {
+			return []fantrax.AccountLeague{{LeagueID: "lg1", LeagueName: "Dynasty One", TeamID: "tenant-team", Sport: fantrax.SportMLB}}, nil
+		},
+		feed: feed,
+		push: func(string) { t.Error("a post-auth failure pushed to the operator's phone") },
+		out:  out,
+		now:  func() time.Time { return time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC) },
 	}
 }
 
@@ -396,14 +419,11 @@ func TestClassifyLogin_ARejectedPasswordStillOutranksALingeringCookie(t *testing
 
 // TestDefaultBrowserLogin_KeepsAProvenCookieWhenPersistenceFailed.
 //
-// HONEST LIMIT, and it is the reason this test says "when" rather than "so
-// production is fixed": against the pinned fork this scenario cannot occur.
-// auth_client.LoginWithBrowser returns `nil, outcome, err` on all three of its
-// post-persistence error paths (os.Create, json.Marshal, f.Write), so the
-// cookie it had proved it held is discarded before rosterbot sees it — which is
-// exactly why the filed 2026-08-17 incident classified as a challenge/timeout.
-// This pins OUR side of that seam so the evidence is read correctly the moment
-// the fork stops throwing it away; the fork change is tracked separately.
+// The stub has the shape of the pinned fork: auth_client.LoginWithBrowser
+// returns the cookies WITH the error if it cannot write its cache file. An
+// older fork returned no cookies there, so the 2026-08-17 incident was recorded
+// as a challenge or timeout (rosterbot-k957). This test pins OUR side of that
+// seam. The fork's own tests pin the other side.
 func TestDefaultBrowserLogin_KeepsAProvenCookieWhenPersistenceFailed(t *testing.T) {
 	restore := browserLoginFn
 	t.Cleanup(func() { browserLoginFn = restore })

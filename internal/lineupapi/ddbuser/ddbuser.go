@@ -23,6 +23,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -331,6 +332,66 @@ func (st *Store) ClaimTeam(ctx context.Context, id lineupapi.UserID, teamID stri
 	return lineupapi.ErrUserConflict
 }
 
+// ClaimFantraxMembership writes the team pointer, then records the league on
+// the profile (see lineupapi.UserStore.ClaimFantraxMembership). The pointer
+// write has the same condition as ClaimTeam's, so the two methods share one
+// claim. The profile update is bounded like ClaimTeam's, for the same reason:
+// the pointer is already held, so a lost optimistic-lock race must be absorbed
+// here and not reported as a permanent conflict (rosterbot-spb9).
+func (st *Store) ClaimFantraxMembership(ctx context.Context, id lineupapi.UserID, m lineupapi.Membership) error {
+	if m.Platform != lineupapi.PlatformFantrax || m.LeagueID == "" || m.TeamID == "" {
+		return lineupapi.ErrInvalidMembership
+	}
+	// Read the user before the pointer write. A claim for a user that does
+	// not exist would have no profile to name it, so DeleteUser could not
+	// release it.
+	if _, ok, err := st.GetUser(ctx, id); err != nil {
+		return err
+	} else if !ok {
+		return lineupapi.ErrUserConflict
+	}
+	_, err := st.api.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName:                 aws.String(st.table),
+		Item:                      map[string]types.AttributeValue{"pk": s(teamPK(m.TeamID)), "sk": s(pointerSK), "uid": s(string(id))},
+		ConditionExpression:       aws.String("attribute_not_exists(pk) OR uid = :uid"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":uid": s(string(id))},
+	})
+	if err != nil {
+		var failed *types.ConditionalCheckFailedException
+		if errors.As(err, &failed) {
+			return lineupapi.ErrTeamTaken
+		}
+		return err
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		u, ok, err := st.GetUser(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			// The user was deleted after the first read. That delete could
+			// not know the claim written above, so it is removed here. A
+			// claim with no user blocks the team for everybody.
+			return errors.Join(lineupapi.ErrUserConflict, st.releaseTeamClaim(ctx, id, m.TeamID))
+		}
+		replaced := u.FantraxTeamIn(m.LeagueID)
+		if err := u.UpsertFantraxMembership(m); err != nil {
+			return err
+		}
+		err = st.PutUser(ctx, u)
+		if err == nil {
+			if replaced == "" || slices.Contains(u.FantraxTeamIDs(), replaced) {
+				return nil
+			}
+			return st.releaseTeamClaim(ctx, id, replaced)
+		}
+		if !errors.Is(err, lineupapi.ErrUserConflict) {
+			return err
+		}
+	}
+	return lineupapi.ErrUserConflict
+}
+
 // ReleaseTeam clears the profile's team, then deletes the team pointer if id
 // holds it (see lineupapi.UserStore.ReleaseTeam for the order). The profile
 // update re-reads and re-applies on a lost optimistic-lock race, bounded like
@@ -346,11 +407,10 @@ func (st *Store) ReleaseTeam(ctx context.Context, id lineupapi.UserID, teamID st
 		if err != nil {
 			return err
 		}
-		if !ok || u.TeamID != teamID {
+		if !ok || !u.DropFantraxTeam(teamID) {
 			cleared = true
 			break
 		}
-		u.TeamID = ""
 		err = st.PutUser(ctx, u)
 		if err == nil {
 			cleared = true
@@ -361,7 +421,13 @@ func (st *Store) ReleaseTeam(ctx context.Context, id lineupapi.UserID, teamID st
 	if !cleared {
 		return lineupapi.ErrUserConflict
 	}
+	return st.releaseTeamClaim(ctx, id, teamID)
+}
 
+// releaseTeamClaim deletes the pointer of teamID if id holds it. It reads and
+// then deletes, like DeleteUser. While id holds the pointer, no other user can
+// take it, so only a second release by the same user can race this one.
+func (st *Store) releaseTeamClaim(ctx context.Context, id lineupapi.UserID, teamID string) error {
 	got, err := st.api.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName: aws.String(st.table), Key: st.key(teamPK(teamID), pointerSK),
 	})
@@ -576,7 +642,14 @@ func (st *Store) DeleteUser(ctx context.Context, id lineupapi.UserID) error {
 	if !ok {
 		return nil
 	}
-	for _, pk := range []string{claimPKFor(emailPK, u.Email), claimPKFor(teamPK, u.TeamID)} {
+	// Every Fantrax team, not only u.TeamID: a membership team has its own
+	// pointer, and a pointer that stays behind makes the team impossible to
+	// assign again.
+	claims := []string{claimPKFor(emailPK, u.Email)}
+	for _, teamID := range u.FantraxTeamIDs() {
+		claims = append(claims, teamPK(teamID))
+	}
+	for _, pk := range claims {
 		if pk == "" {
 			continue
 		}

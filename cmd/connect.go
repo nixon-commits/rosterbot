@@ -15,6 +15,7 @@ import (
 	"github.com/pmurley/go-fantrax/auth_client"
 	"github.com/spf13/cobra"
 
+	"github.com/nixon-commits/rosterbot/internal/fantrax"
 	"github.com/nixon-commits/rosterbot/internal/lineupapi"
 	"github.com/nixon-commits/rosterbot/internal/lineupapi/ddbuser"
 	"github.com/nixon-commits/rosterbot/internal/lineupapi/kmscreds"
@@ -110,15 +111,17 @@ func runConnect(cmd *cobra.Command, args []string) error {
 	}
 
 	return connectTenant(ctx, uid, connectDeps{
-		conns:  store,
-		opener: opener,
-		sealer: sealer,
-		login:  fantraxLogin,
-		teams:  myTeams,
-		feed:   feed,
-		push:   notifyOperator,
-		out:    out,
-		now:    time.Now,
+		conns:    store,
+		opener:   opener,
+		sealer:   sealer,
+		login:    fantraxLogin,
+		teams:    myTeams,
+		leagueID: os.Getenv("FANTRAX_LEAGUE_ID"),
+		leagues:  myLeagues,
+		feed:     feed,
+		push:     notifyOperator,
+		out:      out,
+		now:      time.Now,
 	})
 }
 
@@ -130,6 +133,7 @@ type connectStore interface {
 	GetConnection(ctx context.Context, uid lineupapi.UserID) (*lineupapi.FantraxConnection, bool, error)
 	PutConnection(ctx context.Context, c *lineupapi.FantraxConnection) error
 	ClaimTeam(ctx context.Context, id lineupapi.UserID, teamID string) error
+	ClaimFantraxMembership(ctx context.Context, id lineupapi.UserID, m lineupapi.Membership) error
 	GetUser(ctx context.Context, id lineupapi.UserID) (*lineupapi.User, bool, error)
 }
 
@@ -146,10 +150,15 @@ type connectDeps struct {
 	opener lineupapi.Opener
 	sealer lineupapi.Sealer
 
-	// login and teams are the two Fantrax round trips, seams because Chrome and
+	// login, teams and leagues are the Fantrax round trips, seams because Chrome and
 	// a real account are not available to a unit test.
 	login func(lineupapi.FantraxCreds) loginEvidence
 	teams func() ([]lineupapi.OwnedTeam, error)
+
+	// leagueID is the original league, the one teams answers for. leagues
+	// lists every league of the account (cmd/connect_leagues.go).
+	leagueID string
+	leagues  func(context.Context) ([]fantrax.AccountLeague, error)
 
 	feed feedWriter
 	push func(string)
@@ -646,6 +655,11 @@ func (p provenRun) finish(info *fantraxUserInfo) error {
 	}
 
 	fmt.Fprintf(c.w(), "connected %s: fantrax user %s, team %s\n", c.uid, info.UserID, c.conn.TeamID)
+
+	// After the verified write, and with no result to return: the original
+	// league alone decides the connection, so nothing about the other leagues
+	// can change or delay it.
+	p.recordLeagues(proof)
 	return nil
 }
 
@@ -783,13 +797,11 @@ func defaultBrowserLogin() loginEvidence {
 	// Fantrax accepted the sign-in and the failure came after it; no cookie
 	// means we never got a session and the existing evidence probes decide why.
 	//
-	// HONEST LIMIT: against the pinned fork this cannot yet fire in production.
-	// LoginWithBrowser returns `nil, outcome, err` on all three of its
-	// post-persistence error paths (os.Create, json.Marshal, f.Write), so the
-	// cookie it proved it had is discarded before we see it — which is why the
-	// filed 2026-08-17 incident classified as a challenge/timeout. This is the
-	// seam the evidence will arrive at once the fork stops discarding it; it is
-	// NOT a claim that the filed incident is fixed end to end.
+	// The pinned fork delivers this case: if LoginWithBrowser cannot write its
+	// cache file, it returns the cookies WITH the error (cacheLoginCookies). An
+	// older fork returned no cookies there, so the 2026-08-17 incident was
+	// recorded as a challenge or timeout (rosterbot-k957). A failed login, or a
+	// failed read of the browser cookies, still returns none, and is ev.Err.
 	if err != nil {
 		if ev.FXRM != "" {
 			ev.PersistErr = err

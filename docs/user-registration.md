@@ -96,6 +96,10 @@ league**, and the remedy is the user's: reconnect with the right Fantrax
 account. Records written before this change failed `no_team` for the old
 reason (no team assigned) and carry the same string.
 
+These classes speak about the league in `FANTRAX_LEAGUE_ID` only. After that
+check passes, connect also records the other baseball leagues of the account.
+See "Fantrax leagues of an account" in `docs/tenant-connect.md`.
+
 `ambiguous_team` stores the owned teams (id and name) on the connection
 record. `GET /v1/connect` serves them as `owned_teams` for that class only, and
 `POST /v1/connect {"team_id":"…"}` answers with a choice. The API accepts a
