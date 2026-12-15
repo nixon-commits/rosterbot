@@ -52,7 +52,7 @@ func newLeagueFixture(t *testing.T) *leagueFixture {
 			Memberships: []Membership{
 				{Platform: PlatformFantrax, LeagueID: "orig", TeamID: "a1"},
 				{Platform: PlatformFantrax, LeagueID: "lg2", TeamID: "a2"},
-				{Platform: PlatformSleeper, LeagueID: "sleeper1"},
+				{Platform: PlatformSleeper, LeagueID: "sleeper1", TeamID: "s1"},
 			}},
 		{ID: "bob", Email: "b@e.test", Role: RoleMember, Status: UserActive, TeamID: "b1",
 			Memberships: []Membership{{Platform: PlatformFantrax, LeagueID: "lg3", TeamID: "b3"}}},
@@ -210,6 +210,10 @@ func TestLeaguePreferences_ChangesOneLeagueOnly(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Code from before memberships reads User.AutoApply after a revert.
+		if u.AutoApply != u.OriginalAutoApply() {
+			t.Error("User.AutoApply and the original membership disagree")
+		}
 		return [2]bool{u.OriginalAutoApply(), u.autoApplyIn(u.Memberships[1])}
 	}
 	for _, step := range []struct {
@@ -232,9 +236,6 @@ func TestLeaguePreferences_ChangesOneLeagueOnly(t *testing.T) {
 	u, _, _ := f.users.GetUser(context.Background(), "alice")
 	if !u.Memberships[0].ConsentRecorded || !u.Memberships[1].ConsentRecorded {
 		t.Error("the choice is not recorded as the user's decision")
-	}
-	if u.AutoApply != u.OriginalAutoApply() {
-		t.Error("User.AutoApply and the original membership disagree")
 	}
 }
 
