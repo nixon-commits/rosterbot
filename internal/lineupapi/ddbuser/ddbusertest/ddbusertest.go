@@ -50,6 +50,14 @@ type API struct {
 	// that interleaving, because every method here runs a single request to
 	// completion before the next one starts.
 	AfterGetItem func(pk, sk string)
+
+	// BeforeDeleteItem, when set, runs before each delete, with no lock held.
+	// A delete inside a transaction counts. It has two uses. A hook that
+	// changes the table simulates a writer that lands between a caller's
+	// decision to delete and the delete itself. A hook that returns an error
+	// simulates a DynamoDB failure: the delete, or the whole transaction, does
+	// not happen and the caller gets that error.
+	BeforeDeleteItem func(pk, sk string) error
 }
 
 func New() *API { return &API{items: map[string]item{}} }
@@ -168,6 +176,11 @@ func (a *API) evalCondition(expr *string, existing item, exists bool, vals map[s
 		_, present := existing["UsedAt"]
 		return !present, nil
 
+	case "uid = :uid":
+		// A comparison with an attribute that does not exist is false, so this
+		// condition also fails for an absent item.
+		return exists && str(existing["uid"]) == str(vals[":uid"]), nil
+
 	case "attribute_not_exists(pk) OR uid = :uid":
 		if !exists {
 			return true, nil
@@ -211,10 +224,29 @@ func (a *API) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ ...func(*d
 	return &dynamodb.PutItemOutput{}, nil
 }
 
+func (a *API) beforeDelete(k map[string]types.AttributeValue) error {
+	if a.BeforeDeleteItem == nil {
+		return nil
+	}
+	return a.BeforeDeleteItem(str(k["pk"]), str(k["sk"]))
+}
+
 func (a *API) DeleteItem(_ context.Context, in *dynamodb.DeleteItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
+	if err := a.beforeDelete(in.Key); err != nil {
+		return nil, err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	delete(a.items, keyOf(in.Key))
+	k := keyOf(in.Key)
+	existing, exists := a.items[k]
+	ok, err := a.evalCondition(in.ConditionExpression, existing, exists, in.ExpressionAttributeValues)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, &types.ConditionalCheckFailedException{}
+	}
+	delete(a.items, k)
 	return &dynamodb.DeleteItemOutput{}, nil
 }
 
@@ -223,18 +255,39 @@ func (a *API) DeleteItem(_ context.Context, in *dynamodb.DeleteItemInput, _ ...f
 // team taken). A double that reported only "cancelled" would let that mapping
 // rot untested.
 func (a *API) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	for _, ti := range in.TransactItems {
+		if ti.Delete != nil {
+			if err := a.beforeDelete(ti.Delete.Key); err != nil {
+				return nil, err
+			}
+		}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
 	reasons := make([]types.CancellationReason, len(in.TransactItems))
 	failed := false
+	seen := map[string]bool{}
 	for i, ti := range in.TransactItems {
-		if ti.Put == nil {
-			return nil, fmt.Errorf("ddbusertest: only Put is supported in transactions")
+		var k string
+		var cond *string
+		var vals map[string]types.AttributeValue
+		switch {
+		case ti.Put != nil && ti.Delete == nil:
+			k, cond, vals = keyOf(ti.Put.Item), ti.Put.ConditionExpression, ti.Put.ExpressionAttributeValues
+		case ti.Delete != nil && ti.Put == nil:
+			k, cond, vals = keyOf(ti.Delete.Key), ti.Delete.ConditionExpression, ti.Delete.ExpressionAttributeValues
+		default:
+			return nil, fmt.Errorf("ddbusertest: a transaction item must be exactly one Put or one Delete")
 		}
-		k := keyOf(ti.Put.Item)
+		// The service rejects the whole request for this, whatever the
+		// conditions say.
+		if seen[k] {
+			return nil, fmt.Errorf("ddbusertest: transaction names item %q twice", k)
+		}
+		seen[k] = true
 		existing, exists := a.items[k]
-		ok, err := a.evalCondition(ti.Put.ConditionExpression, existing, exists, ti.Put.ExpressionAttributeValues)
+		ok, err := a.evalCondition(cond, existing, exists, vals)
 		if err != nil {
 			return nil, err
 		}
@@ -249,6 +302,10 @@ func (a *API) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteIt
 		return nil, &types.TransactionCanceledException{CancellationReasons: reasons}
 	}
 	for _, ti := range in.TransactItems {
+		if ti.Delete != nil {
+			delete(a.items, keyOf(ti.Delete.Key))
+			continue
+		}
 		a.items[keyOf(ti.Put.Item)] = clone(ti.Put.Item)
 	}
 	return &dynamodb.TransactWriteItemsOutput{}, nil

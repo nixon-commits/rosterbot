@@ -113,9 +113,14 @@ func (s *Store) key(pk, sk string) map[string]types.AttributeValue {
 }
 
 func (st *Store) GetUser(ctx context.Context, id lineupapi.UserID) (*lineupapi.User, bool, error) {
+	return st.getUser(ctx, id, false)
+}
+
+func (st *Store) getUser(ctx context.Context, id lineupapi.UserID, consistent bool) (*lineupapi.User, bool, error) {
 	out, err := st.api.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(st.table),
-		Key:       st.key(userPK(id), profileSK),
+		TableName:      aws.String(st.table),
+		Key:            st.key(userPK(id), profileSK),
+		ConsistentRead: aws.Bool(consistent),
 	})
 	if err != nil {
 		return nil, false, err
@@ -232,12 +237,57 @@ func mapCancellation(err error, kinds []error) error {
 }
 
 func (st *Store) PutUser(ctx context.Context, u *lineupapi.User) error {
+	put, next, err := st.profilePut(u)
+	if err != nil {
+		return err
+	}
+	_, err = st.api.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName:                 put.TableName,
+		Item:                      put.Item,
+		ConditionExpression:       put.ConditionExpression,
+		ExpressionAttributeValues: put.ExpressionAttributeValues,
+	})
+	if lostRace(err) {
+		return lineupapi.ErrUserConflict
+	}
+	if err != nil {
+		return err
+	}
+	u.Version = next
+	return nil
+}
+
+// lostRace reports whether a conditional write failed because of another
+// writer. DynamoDB has three forms of that: the condition is false, a
+// transaction on the same item is in progress when a single write arrives, or
+// the reverse. All three need a fresh read, and nothing was written.
+func lostRace(err error) bool {
+	var failed *types.ConditionalCheckFailedException
+	var busy *types.TransactionConflictException
+	if errors.As(err, &failed) || errors.As(err, &busy) {
+		return true
+	}
+	var canceled *types.TransactionCanceledException
+	if errors.As(err, &canceled) {
+		for _, r := range canceled.CancellationReasons {
+			if aws.ToString(r.Code) == "TransactionConflict" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// profilePut builds the one conditional write that updates a profile, and the
+// version the profile has after it. PutUser sends it alone. The team claims
+// send it in a transaction.
+func (st *Store) profilePut(u *lineupapi.User) (*types.Put, lineupapi.IdentityVersion, error) {
 	// An empty version asserts "no record exists", which is CreateUser's job.
-	// Reaching PutUser with one means the caller never read the record, so the
+	// Reaching here with one means the caller never read the record, so the
 	// write is unconditioned by construction — refuse it rather than perform a
 	// blind overwrite.
 	if u.Version == "" {
-		return lineupapi.ErrUserConflict
+		return nil, "", lineupapi.ErrUserConflict
 	}
 	// The version must be parseable, and it must be compared as a NUMBER.
 	// userItem writes `ver` with n(), so a string :v makes `ver = :v` compare an
@@ -249,65 +299,74 @@ func (st *Store) PutUser(ctx context.Context, u *lineupapi.User) error {
 	// decimal text, so the conformance suite stayed green throughout.
 	cur, err := strconv.ParseInt(string(u.Version), 10, 64)
 	if err != nil {
-		return fmt.Errorf("ddbuser: unparseable record version %q for %s: %w", u.Version, u.ID, err)
+		return nil, "", fmt.Errorf("ddbuser: unparseable record version %q for %s: %w", u.Version, u.ID, err)
 	}
 	item, err := st.userItem(u, cur+1)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
-	_, err = st.api.PutItem(ctx, &dynamodb.PutItemInput{
+	return &types.Put{
 		TableName:                 aws.String(st.table),
 		Item:                      item,
 		ConditionExpression:       aws.String("ver = :v"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{":v": n(cur)},
-	})
-	if err != nil {
-		var failed *types.ConditionalCheckFailedException
-		if errors.As(err, &failed) {
-			return lineupapi.ErrUserConflict
-		}
-		return err
-	}
-	u.Version = lineupapi.IdentityVersion(strconv.FormatInt(cur+1, 10))
-	return nil
+	}, lineupapi.IdentityVersion(strconv.FormatInt(cur+1, 10)), nil
 }
 
 // ClaimTeam is idempotent for the holder: re-claiming a team you already hold
 // succeeds. A reconnect runs this again, and failing there would lock a user
 // out of the team they legitimately own.
-//
-// The profile update after the team-pointer claim is READ-MODIFY-WRITE against
-// PutUser's optimistic lock, and it re-reads and re-applies on a lost race
-// rather than reporting one failure — mirroring the bounded retry
-// Config.mutateUser gives every other profile mutation. Without it, ANY writer
-// landing between this function's GetUser and PutUser (a passkey registration,
-// a token-version bump, another ClaimTeam) turned a routine lost race into a
-// permanent ErrUserConflict: the team-pointer claim had already succeeded, so
-// the operation could never be retried from scratch, and the caller's existing
-// comment ("retrying cannot help") was true for a genuine missing profile and
-// false for this — reproduced live over ddbusertest, where a forced version
-// bump between the read and the write made a bare retry of THE SAME CALL
-// succeed (rosterbot-spb9). FileUserStore.ClaimTeam has no equivalent gap: it
-// writes under a mutex and never calls PutUser, so this is DynamoDB-only, i.e.
-// production-only.
 func (st *Store) ClaimTeam(ctx context.Context, id lineupapi.UserID, teamID string) error {
-	_, err := st.api.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName:                 aws.String(st.table),
-		Item:                      map[string]types.AttributeValue{"pk": s(teamPK(teamID)), "sk": s(pointerSK), "uid": s(string(id))},
-		ConditionExpression:       aws.String("attribute_not_exists(pk) OR uid = :uid"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{":uid": s(string(id))},
+	return st.claimTeam(ctx, id, teamID, func(u *lineupapi.User) (string, error) {
+		u.TeamID = teamID
+		return "", nil
 	})
-	if err != nil {
-		var failed *types.ConditionalCheckFailedException
-		if errors.As(err, &failed) {
-			return lineupapi.ErrTeamTaken
-		}
-		return err
-	}
+}
 
-	// Bounded like Config.mutateUser (5 attempts): re-read the CURRENT record
-	// each time rather than retrying PutUser on the stale one it built the
-	// first pass — a stale re-write would just lose the race again.
+// ClaimFantraxMembership claims the team and records the league on the profile
+// (see lineupapi.UserStore.ClaimFantraxMembership). It shares claimTeam with
+// ClaimTeam, so the two methods share one claim.
+func (st *Store) ClaimFantraxMembership(ctx context.Context, id lineupapi.UserID, m lineupapi.Membership) error {
+	if m.Platform != lineupapi.PlatformFantrax || m.LeagueID == "" || m.TeamID == "" {
+		return lineupapi.ErrInvalidMembership
+	}
+	return st.claimTeam(ctx, id, m.TeamID, func(u *lineupapi.User) (string, error) {
+		replaced := u.FantraxTeamIn(m.LeagueID)
+		if err := u.UpsertFantraxMembership(m); err != nil {
+			return "", err
+		}
+		if slices.Contains(u.FantraxTeamIDs(), replaced) {
+			return "", nil
+		}
+		return replaced, nil
+	})
+}
+
+// errReplacedClaimNotHeld says that the claim a transaction wanted to release
+// names another user.
+var errReplacedClaimNotHeld = errors.New("ddbuser: the replaced team claim names another user")
+
+// claimTeam writes three things in ONE transaction: the team pointer, the
+// profile that names the team, and the removal of the pointer of the team that
+// this one replaces. apply changes the profile and returns the replaced team,
+// or "" if there is none.
+//
+// The transaction keeps one rule true: a claim exists only while the profile of
+// its holder names it. DeleteUser finds the claims of a user through the
+// profile, so a claim that no profile names can never come off, and it blocks
+// the team for everybody. With separate writes, a user deleted between two of
+// them, or a DynamoDB error between two of them, broke the rule
+// (rosterbot-8yov). ClaimTeam for a user who already has a different original
+// team would break it too; its callers refuse that move (SetTeam, year
+// rollover), because the old team needs ReleaseTeam first.
+//
+// The profile write has PutUser's optimistic lock. A lost race is absorbed here
+// with a fresh read, bounded like Config.mutateUser (5 attempts). Any writer
+// can cause one: a passkey registration, a token-version bump, another claim.
+// Reported to the caller, it would look like a permanent ErrUserConflict
+// (rosterbot-spb9). FileUserStore has no equivalent: it holds a mutex.
+func (st *Store) claimTeam(ctx context.Context, id lineupapi.UserID, teamID string, apply func(*lineupapi.User) (string, error)) error {
+	releaseReplaced := true
 	for attempt := 0; attempt < 5; attempt++ {
 		u, ok, err := st.GetUser(ctx, id)
 		if err != nil {
@@ -316,87 +375,66 @@ func (st *Store) ClaimTeam(ctx context.Context, id lineupapi.UserID, teamID stri
 		if !ok {
 			return lineupapi.ErrUserConflict
 		}
-		u.TeamID = teamID
-		err = st.PutUser(ctx, u)
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, lineupapi.ErrUserConflict) {
-			return err
-		}
-	}
-	// Exhausted the bounded retry: five consecutive losses against the same
-	// profile is not the transient race this loop exists to absorb, so this
-	// is genuinely our bug, and the comment at the call site (cmd/connect.go)
-	// now describes it correctly.
-	return lineupapi.ErrUserConflict
-}
-
-// ClaimFantraxMembership writes the team pointer, then records the league on
-// the profile (see lineupapi.UserStore.ClaimFantraxMembership). The pointer
-// write has the same condition as ClaimTeam's, so the two methods share one
-// claim. The profile update is bounded like ClaimTeam's, for the same reason:
-// the pointer is already held, so a lost optimistic-lock race must be absorbed
-// here and not reported as a permanent conflict (rosterbot-spb9).
-func (st *Store) ClaimFantraxMembership(ctx context.Context, id lineupapi.UserID, m lineupapi.Membership) error {
-	if m.Platform != lineupapi.PlatformFantrax || m.LeagueID == "" || m.TeamID == "" {
-		return lineupapi.ErrInvalidMembership
-	}
-	// Read the user before the pointer write. A claim for a user that does
-	// not exist would have no profile to name it, so DeleteUser could not
-	// release it.
-	if _, ok, err := st.GetUser(ctx, id); err != nil {
-		return err
-	} else if !ok {
-		return lineupapi.ErrUserConflict
-	}
-	_, err := st.api.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName:                 aws.String(st.table),
-		Item:                      map[string]types.AttributeValue{"pk": s(teamPK(m.TeamID)), "sk": s(pointerSK), "uid": s(string(id))},
-		ConditionExpression:       aws.String("attribute_not_exists(pk) OR uid = :uid"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{":uid": s(string(id))},
-	})
-	if err != nil {
-		var failed *types.ConditionalCheckFailedException
-		if errors.As(err, &failed) {
-			return lineupapi.ErrTeamTaken
-		}
-		return err
-	}
-	for attempt := 0; attempt < 5; attempt++ {
-		u, ok, err := st.GetUser(ctx, id)
+		replaced, err := apply(u)
 		if err != nil {
 			return err
 		}
-		if !ok {
-			// The user was deleted after the first read. That delete could
-			// not know the claim written above, so it is removed here. A
-			// claim with no user blocks the team for everybody.
-			return errors.Join(lineupapi.ErrUserConflict, st.releaseTeamClaim(ctx, id, m.TeamID))
-		}
-		replaced := u.FantraxTeamIn(m.LeagueID)
-		if err := u.UpsertFantraxMembership(m); err != nil {
+		put, _, err := st.profilePut(u)
+		if err != nil {
 			return err
 		}
-		err = st.PutUser(ctx, u)
-		if err == nil {
-			if replaced == "" || slices.Contains(u.FantraxTeamIDs(), replaced) {
-				return nil
-			}
-			return st.releaseTeamClaim(ctx, id, replaced)
+
+		// The team pointer is first, so a team that another user holds is
+		// reported as that and not as a lost race. mapCancellation returns the
+		// first failed condition.
+		items := []types.TransactWriteItem{
+			{Put: &types.Put{
+				TableName:                 aws.String(st.table),
+				Item:                      map[string]types.AttributeValue{"pk": s(teamPK(teamID)), "sk": s(pointerSK), "uid": s(string(id))},
+				ConditionExpression:       aws.String(claimFreeOrOurs),
+				ExpressionAttributeValues: map[string]types.AttributeValue{":uid": s(string(id))},
+			}},
+			{Put: put},
 		}
-		if !errors.Is(err, lineupapi.ErrUserConflict) {
+		kinds := []error{lineupapi.ErrTeamTaken, lineupapi.ErrUserConflict}
+		if replaced != "" && releaseReplaced {
+			items = append(items, types.TransactWriteItem{Delete: &types.Delete{
+				TableName:                 aws.String(st.table),
+				Key:                       st.key(teamPK(replaced), pointerSK),
+				ConditionExpression:       aws.String(claimFreeOrOurs),
+				ExpressionAttributeValues: map[string]types.AttributeValue{":uid": s(string(id))},
+			}})
+			kinds = append(kinds, errReplacedClaimNotHeld)
+		}
+
+		_, err = st.api.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items})
+		if err == nil {
+			return nil
+		}
+		switch err = mapCancellation(err, kinds); {
+		case errors.Is(err, errReplacedClaimNotHeld):
+			// Not ours to release. Do the rest without it.
+			releaseReplaced = false
+		case errors.Is(err, lineupapi.ErrUserConflict), lostRace(err):
+			// Read again and repeat.
+		default:
 			return err
 		}
 	}
+	// Five consecutive losses against one profile is not the transient race
+	// this loop exists to absorb, so this is genuinely our bug, as the comment
+	// at the call site (cmd/connect.go) says.
 	return lineupapi.ErrUserConflict
 }
+
+// claimFreeOrOurs lets the holder repeat a claim or a release. The release of a
+// claim that is already gone must not cancel a transaction.
+const claimFreeOrOurs = "attribute_not_exists(pk) OR uid = :uid"
 
 // ReleaseTeam clears the profile's team, then deletes the team pointer if id
 // holds it (see lineupapi.UserStore.ReleaseTeam for the order). The profile
 // update re-reads and re-applies on a lost optimistic-lock race, bounded like
-// ClaimTeam's; the pointer is read then deleted, the same check-then-delete
-// DeleteUser uses for its claims.
+// claimTeam's.
 func (st *Store) ReleaseTeam(ctx context.Context, id lineupapi.UserID, teamID string) error {
 	if teamID == "" {
 		return nil
@@ -421,25 +459,26 @@ func (st *Store) ReleaseTeam(ctx context.Context, id lineupapi.UserID, teamID st
 	if !cleared {
 		return lineupapi.ErrUserConflict
 	}
-	return st.releaseTeamClaim(ctx, id, teamID)
+	return st.releaseClaim(ctx, teamPK(teamID), id)
 }
 
-// releaseTeamClaim deletes the pointer of teamID if id holds it. It reads and
-// then deletes, like DeleteUser. While id holds the pointer, no other user can
-// take it, so only a second release by the same user can race this one.
-func (st *Store) releaseTeamClaim(ctx context.Context, id lineupapi.UserID, teamID string) error {
-	got, err := st.api.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(st.table), Key: st.key(teamPK(teamID), pointerSK),
+// releaseClaim deletes the pointer item at pk if it names id. A pointer that is
+// absent or names another user is a success: id does not hold it.
+//
+// The check and the delete are ONE conditional write. With a read before the
+// delete, another user can take the claim between the two, and the delete then
+// removes the claim of that user (rosterbot-8yov).
+func (st *Store) releaseClaim(ctx context.Context, pk string, id lineupapi.UserID) error {
+	_, err := st.api.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName:                 aws.String(st.table),
+		Key:                       st.key(pk, pointerSK),
+		ConditionExpression:       aws.String("uid = :uid"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":uid": s(string(id))},
 	})
-	if err != nil {
-		return err
-	}
-	if got.Item == nil || strAttr(got.Item["uid"]) != string(id) {
+	var notOurs *types.ConditionalCheckFailedException
+	if errors.As(err, &notOurs) {
 		return nil
 	}
-	_, err = st.api.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-		TableName: aws.String(st.table), Key: st.key(teamPK(teamID), pointerSK),
-	})
 	return err
 }
 
@@ -587,24 +626,90 @@ func (st *Store) CredentialMetas(ctx context.Context, id lineupapi.UserID) (map[
 	return out, nil
 }
 
-// DeleteUser sweeps the whole USER# item collection (profile, FANTRAX
-// connection, every CRED# row), each credential's CRED#→USER index row, and
-// then releases the EMAIL#/TEAM# claims — read-check-delete against the uid
-// the claim names, so a half-written state can never release somebody else's
-// claim. (A conditional delete would close the residual race; at an
-// admin-clicks-a-button cadence the read-check-delete window is accepted.)
+// DeleteUser removes the account in an order that a second call can always
+// finish:
+//
+//  1. every row of the USER# item collection except the profile (passkeys, the
+//     FANTRAX connection, push devices), with the lookup rows that live outside
+//     it;
+//  2. the EMAIL# and TEAM# claims that the profile names;
+//  3. the profile.
+//
+// The profile is last because it is the only record that names the claims, and
+// because it is how a later call starts: the routes read it first, and the
+// signup cleanup finds accounts by listing profiles. When it was removed in
+// step 1, one DynamoDB error before step 2 blocked the email and the teams for
+// ever. The passkeys are first so that an interrupted delete never leaves a
+// login that works.
+//
+// The profile delete is conditional on the version that step 2 used. A claim
+// made after that read changes the version, and the loop then releases it too.
+//
+// Signup calls this from an anonymous route, so two calls for one user can
+// overlap. Each step is safe to repeat and to interleave.
 func (st *Store) DeleteUser(ctx context.Context, id lineupapi.UserID) error {
-	u, ok, err := st.GetUser(ctx, id)
-	if err != nil {
+	if err := st.deleteUserRows(ctx, id); err != nil {
 		return err
 	}
+	for attempt := 0; attempt < 5; attempt++ {
+		// Consistent, because a stale "absent" would report an account as
+		// deleted while it is still there.
+		u, ok, err := st.getUser(ctx, id, true)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return nil
+		}
+		// Every Fantrax team, not only u.TeamID: a membership team has its own
+		// pointer.
+		if u.Email != "" {
+			if err := st.releaseClaim(ctx, emailPK(u.Email), id); err != nil {
+				return err
+			}
+		}
+		for _, teamID := range u.FantraxTeamIDs() {
+			if err := st.releaseClaim(ctx, teamPK(teamID), id); err != nil {
+				return err
+			}
+		}
+		gone, err := st.deleteProfile(ctx, u)
+		if gone || err != nil {
+			return err
+		}
+	}
+	return lineupapi.ErrUserConflict
+}
 
+// deleteProfile removes the profile if it is still the version in u. It
+// reports false when another writer changed or removed the profile.
+func (st *Store) deleteProfile(ctx context.Context, u *lineupapi.User) (bool, error) {
+	ver, err := strconv.ParseInt(string(u.Version), 10, 64)
+	if err != nil {
+		return false, fmt.Errorf("ddbuser: unparseable record version %q for %s: %w", u.Version, u.ID, err)
+	}
+	_, err = st.api.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName:                 aws.String(st.table),
+		Key:                       st.key(userPK(u.ID), profileSK),
+		ConditionExpression:       aws.String("ver = :v"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":v": n(ver)},
+	})
+	if lostRace(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// deleteUserRows removes every row of the USER# item collection except the
+// profile, and the lookup rows outside the collection that point into it.
+func (st *Store) deleteUserRows(ctx context.Context, id lineupapi.UserID) error {
 	var start map[string]types.AttributeValue
 	for {
 		out, err := st.api.Query(ctx, &dynamodb.QueryInput{
 			TableName:                 aws.String(st.table),
 			KeyConditionExpression:    aws.String("pk = :pk"),
 			ExpressionAttributeValues: map[string]types.AttributeValue{":pk": s(userPK(id))},
+			ConsistentRead:            aws.Bool(true),
 			ExclusiveStartKey:         start,
 		})
 		if err != nil {
@@ -612,6 +717,9 @@ func (st *Store) DeleteUser(ctx context.Context, id lineupapi.UserID) error {
 		}
 		for _, item := range out.Items {
 			sk := strAttr(item["sk"])
+			if sk == profileSK {
+				continue
+			}
 			// Index row first, like DeleteCredential: a credential that still
 			// resolves is usable.
 			if strings.HasPrefix(sk, "CRED#") {
@@ -634,49 +742,10 @@ func (st *Store) DeleteUser(ctx context.Context, id lineupapi.UserID) error {
 			}
 		}
 		if len(out.LastEvaluatedKey) == 0 {
-			break
+			return nil
 		}
 		start = out.LastEvaluatedKey
 	}
-
-	if !ok {
-		return nil
-	}
-	// Every Fantrax team, not only u.TeamID: a membership team has its own
-	// pointer, and a pointer that stays behind makes the team impossible to
-	// assign again.
-	claims := []string{claimPKFor(emailPK, u.Email)}
-	for _, teamID := range u.FantraxTeamIDs() {
-		claims = append(claims, teamPK(teamID))
-	}
-	for _, pk := range claims {
-		if pk == "" {
-			continue
-		}
-		got, err := st.api.GetItem(ctx, &dynamodb.GetItemInput{
-			TableName: aws.String(st.table), Key: st.key(pk, pointerSK),
-		})
-		if err != nil {
-			return err
-		}
-		if got.Item == nil || strAttr(got.Item["uid"]) != string(id) {
-			continue
-		}
-		if _, err := st.api.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-			TableName: aws.String(st.table), Key: st.key(pk, pointerSK),
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// claimPKFor applies a claim key builder to a possibly-empty value.
-func claimPKFor(build func(string) string, val string) string {
-	if val == "" {
-		return ""
-	}
-	return build(val)
 }
 
 // ListActive scans the table for active profiles. A scan is the deliberate

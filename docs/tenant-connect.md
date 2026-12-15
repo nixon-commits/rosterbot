@@ -34,7 +34,14 @@ Four properties are load-bearing. **The classifier branch requires a cookie AND 
 
 The line `connect leagues: N on the account, …` prints on every run that got a list. Without it, an account with one league and a league list that stopped working look the same.
 
-**Storage.** `UserStore.ClaimFantraxMembership` adds one Fantrax league to `User.Memberships`. It uses the same `TEAM#<teamId>` claim as `ClaimTeam`, so a team has one holder. It does not change `User.TeamID`, which stays the team of the original league. `User.UpsertFantraxMembership` decides what a second write keeps: the same team keeps `AutoApply`, and a different team sets it to false. `DeleteUser` releases the claim of every membership team. `ReleaseTeam` (year rollover) also removes the membership of the released team. If a league gets a different team, `ClaimFantraxMembership` releases the claim of the old team after the profile write, unless the profile still uses that team. If the user is deleted during the call, the new claim is removed again.
+**Storage.** `UserStore.ClaimFantraxMembership` adds one Fantrax league to `User.Memberships`. It uses the same `TEAM#<teamId>` claim as `ClaimTeam`, so a team has one holder. It does not change `User.TeamID`, which stays the team of the original league. `User.UpsertFantraxMembership` decides what a second write keeps: the same team keeps `AutoApply`, and a different team sets it to false. `DeleteUser` releases the claim of every membership team. `ReleaseTeam` (year rollover) also removes the membership of the released team. If a league gets a different team, `ClaimFantraxMembership` releases the claim of the old team, unless the profile still uses that team.
+
+**Claims and the profile change together (rosterbot-8yov).** Only the profile says which `EMAIL#` and `TEAM#` claims a user holds. A claim that no profile names can never come off, and it blocks the address or the team for everybody. These rules prevent that state:
+
+- `ClaimTeam` and `ClaimFantraxMembership` write the new claim, the profile and the release of a replaced team in one DynamoDB transaction.
+- `DeleteUser` removes the passkeys and the other rows first, then the claims, and the profile last. If it stops part-way, the profile is still there, so the same call can finish the work. The account has no passkey in that state.
+- Each claim release is one conditional delete on the uid in the claim. A claim that another user took in the meantime stays.
+- The profile delete is conditional on the profile version. A team claimed during the delete is released too.
 
 **Only the original league is `writable`** in `GET /v1/memberships`, because the run path cannot act on another league. `rosterbot-2d8z.1.2` changes this.
 

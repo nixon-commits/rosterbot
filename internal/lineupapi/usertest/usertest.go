@@ -772,6 +772,45 @@ func Run(t *testing.T, newStore func(t *testing.T) lineupapi.UserStore) {
 		}
 	})
 
+	// A claim belongs to the user it names, not to a profile that mentions the
+	// same value. PutUser does not check claims, so it can build that state.
+	t.Run("DeleteUserLeavesClaimsThatNameAnotherUser", func(t *testing.T) {
+		s, alice := seed(t)
+		bob := newUser("bob")
+		bob.TeamID = "team-7"
+		if err := s.CreateUser(ctx, bob); err != nil {
+			t.Fatal(err)
+		}
+		alice.Email, alice.TeamID = bob.Email, bob.TeamID
+		if err := s.PutUser(ctx, alice); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DeleteUser(ctx, alice.ID); err != nil {
+			t.Fatalf("DeleteUser: %v", err)
+		}
+		carol := newUser("carol")
+		carol.Email = bob.Email
+		if err := s.CreateUser(ctx, carol); !errors.Is(err, lineupapi.ErrEmailTaken) {
+			t.Errorf("carol with bob's email = %v, want ErrEmailTaken — the delete took bob's claim", err)
+		}
+		dave := newUser("dave")
+		dave.TeamID = "team-7"
+		if err := s.CreateUser(ctx, dave); !errors.Is(err, lineupapi.ErrTeamTaken) {
+			t.Errorf("dave on bob's team = %v, want ErrTeamTaken — the delete took bob's claim", err)
+		}
+	})
+
+	// A claim that names a user who does not exist has nobody to release it.
+	t.Run("ClaimTeamForAnAbsentUserLeavesNoClaim", func(t *testing.T) {
+		s, alice := seed(t)
+		if err := s.ClaimTeam(ctx, "nobody", "team-7"); !errors.Is(err, lineupapi.ErrUserConflict) {
+			t.Fatalf("ClaimTeam(absent user) = %v, want ErrUserConflict", err)
+		}
+		if err := s.ClaimTeam(ctx, alice.ID, "team-7"); err != nil {
+			t.Fatalf("alice's claim = %v, want nil: the refused claim stayed behind", err)
+		}
+	})
+
 	t.Run("DeleteUserOnAnAbsentUserIsNotAnError", func(t *testing.T) {
 		s := newStore(t)
 		if err := s.DeleteUser(ctx, "nobody"); err != nil {

@@ -262,7 +262,8 @@ type UserStore interface {
 	// ClaimTeam binds a Fantrax team to a user, failing with ErrTeamTaken if
 	// another user holds it. Separate from CreateUser because the claim happens
 	// later: the invite names the team, but only the connect task can prove the
-	// credentials actually control it.
+	// credentials actually control it. It fails with ErrUserConflict, and
+	// leaves no claim, if the user does not exist.
 	ClaimTeam(ctx context.Context, id UserID, teamID string) error
 
 	// ClaimFantraxMembership binds the team of one more Fantrax league to a
@@ -274,16 +275,14 @@ type UserStore interface {
 	// whichever method claimed it. It does not change User.TeamID: that field
 	// is the original league's team, and a second league must not move it.
 	//
-	// The claim is written before the profile, as in ClaimTeam. A failure
-	// between the two leaves a claim that only this user can take again, so
-	// the same call is safe to repeat. What a repeated call keeps is decided
-	// by User.UpsertFantraxMembership. If the user is deleted between the two,
-	// the claim is removed again.
+	// What a repeated call keeps is decided by User.UpsertFantraxMembership.
 	//
-	// If the league had a different team, the claim of that team is released
-	// after the profile write, unless the profile still uses the team in
-	// another place. After that write nothing names the old team, so no later
-	// DeleteUser could release it.
+	// If the league had a different team, the claim of that team is released,
+	// unless the profile still uses the team in another place. After this call
+	// nothing names the old team, so no later DeleteUser could release it. A
+	// store must therefore not leave a state in which the profile has the new
+	// team and the old claim is still held. ddbuser does all of it in one
+	// transaction.
 	ClaimFantraxMembership(ctx context.Context, id UserID, m Membership) error
 
 	// ReleaseTeam is ClaimTeam's inverse, and the deliberate release that the
@@ -358,7 +357,13 @@ type UserStore interface {
 	// that team — the person could never be re-invited and the team never
 	// reassigned, the same trap that makes ClaimTeam refuse moves. Deleting an
 	// absent user is not an error (the caller's intent is satisfied either
-	// way; erroring invites a check-then-act race). The tenant's durable S3
+	// way; erroring invites a check-then-act race).
+	//
+	// A FAILED DELETE MUST BE SAFE TO REPEAT. Only the profile names the
+	// claims, so an implementation releases them before it removes the
+	// profile. It releases a claim only if the claim still names this user,
+	// because signup calls this from an anonymous route and the address can be
+	// taken again while a second delete runs (rosterbot-8yov). The tenant's durable S3
 	// artifacts are deliberately NOT touched — inert orphans, same class as
 	// the crq.11 cutover copies.
 	DeleteUser(ctx context.Context, id UserID) error

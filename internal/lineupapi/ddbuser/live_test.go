@@ -344,6 +344,76 @@ func TestLiveClaimTeam_Condition(t *testing.T) {
 	}
 }
 
+// TestLiveDeleteAndReplace_Conditions covers the conditional deletes of
+// rosterbot-8yov: `uid = :uid` on a claim, `ver = :v` on the profile, and the
+// transaction that moves a league to a different team.
+func TestLiveDeleteAndReplace_Conditions(t *testing.T) {
+	table := liveTable(t)
+	ctx := context.Background()
+	client := rawClient(t)
+
+	prefix := runPrefix()
+	uidA, uidB := lineupapi.UserID(prefix+"-a"), lineupapi.UserID(prefix+"-b")
+	emailA, emailB := prefix+"-a@example.test", prefix+"-b@example.test"
+	oldTeam, newTeam := prefix+"-old", prefix+"-new"
+	keys := []map[string]types.AttributeValue{
+		profileKey(uidA), emailKey(emailA), profileKey(uidB), emailKey(emailB), teamKey(oldTeam), teamKey(newTeam),
+	}
+	trackKeys(t, client, table, &keys)
+
+	store, err := ddbuser.New(ctx, table)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for id, email := range map[lineupapi.UserID]string{uidA: emailA, uidB: emailB} {
+		u := &lineupapi.User{ID: id, Email: email, Role: lineupapi.RoleMember, Status: lineupapi.UserActive}
+		if err := store.CreateUser(ctx, u); err != nil {
+			t.Fatalf("CreateUser(%s): %v", id, err)
+		}
+	}
+	for _, team := range []string{oldTeam, newTeam} {
+		m := lineupapi.Membership{Platform: lineupapi.PlatformFantrax, LeagueID: "lg", TeamID: team}
+		if err := store.ClaimFantraxMembership(ctx, uidA, m); err != nil {
+			t.Fatalf("ClaimFantraxMembership(%s): %v", team, err)
+		}
+	}
+	if err := store.ClaimTeam(ctx, uidB, oldTeam); err != nil {
+		t.Fatalf("B on the replaced team = %v, want nil", err)
+	}
+
+	// A's profile names B's email. Deleting A must not remove B's claim.
+	a, ok, err := store.GetUser(ctx, uidA)
+	if err != nil || !ok {
+		t.Fatalf("GetUser(A): ok=%v err=%v", ok, err)
+	}
+	a.Email = emailB
+	if err := store.PutUser(ctx, a); err != nil {
+		t.Fatalf("PutUser(A): %v", err)
+	}
+	if err := store.DeleteUser(ctx, uidA); err != nil {
+		t.Fatalf("DeleteUser(A): %v", err)
+	}
+	for name, want := range map[string]struct {
+		key   map[string]types.AttributeValue
+		there bool
+	}{
+		"A's profile":  {profileKey(uidA), false},
+		"A's new team": {teamKey(newTeam), false},
+		"B's email":    {emailKey(emailB), true},
+		"B's team":     {teamKey(oldTeam), true},
+	} {
+		got, err := client.GetItem(ctx, &dynamodb.GetItemInput{
+			TableName: aws.String(table), Key: want.key, ConsistentRead: aws.Bool(true),
+		})
+		if err != nil {
+			t.Fatalf("GetItem(%s): %v", name, err)
+		}
+		if (len(got.Item) > 0) != want.there {
+			t.Errorf("%s present = %v, want %v", name, len(got.Item) > 0, want.there)
+		}
+	}
+}
+
 // TestLiveListActive_StatusAlias covers ListActive's reserved-word alias:
 // Status is a DynamoDB reserved word, so the FilterExpression must reference
 // it via the #st placeholder rather than by name. An unaliased filter is

@@ -3,6 +3,7 @@ package ddbuser
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -28,10 +29,14 @@ import (
 type recordingAPI struct {
 	lastPut      *dynamodb.PutItemInput
 	lastTransact *dynamodb.TransactWriteItemsInput
+	deletes      []*dynamodb.DeleteItemInput
+
+	// profile is what GetItem returns. nil means "not found".
+	profile map[string]types.AttributeValue
 }
 
 func (r *recordingAPI) GetItem(context.Context, *dynamodb.GetItemInput, ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
-	return &dynamodb.GetItemOutput{}, nil
+	return &dynamodb.GetItemOutput{Item: r.profile}, nil
 }
 func (r *recordingAPI) Query(context.Context, *dynamodb.QueryInput, ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
 	return &dynamodb.QueryOutput{}, nil
@@ -43,7 +48,8 @@ func (r *recordingAPI) PutItem(_ context.Context, in *dynamodb.PutItemInput, _ .
 	r.lastPut = in
 	return &dynamodb.PutItemOutput{}, nil
 }
-func (r *recordingAPI) DeleteItem(context.Context, *dynamodb.DeleteItemInput, ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
+func (r *recordingAPI) DeleteItem(_ context.Context, in *dynamodb.DeleteItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
+	r.deletes = append(r.deletes, in)
 	return &dynamodb.DeleteItemOutput{}, nil
 }
 func (r *recordingAPI) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
@@ -98,42 +104,76 @@ func TestPutUserConditionValueTypeMatchesStoredAttributeType(t *testing.T) {
 	}
 }
 
-// TestClaimTeamConditionValueTypeMatchesStoredAttributeType is the same check
-// applied to ClaimTeam's `attribute_not_exists(pk) OR uid = :uid`: the `:uid`
-// placeholder and the item's own `uid` attribute must be the same
-// AttributeValue variant, or the `uid = :uid` half of the OR can never be
-// true and a legitimate same-uid re-claim would always fall through to
-// ErrTeamTaken.
-func TestClaimTeamConditionValueTypeMatchesStoredAttributeType(t *testing.T) {
+// TestTeamClaimConditionValueTypesMatchStoredAttributeTypes is the same check
+// for the transaction behind ClaimTeam and ClaimFantraxMembership. Each bound
+// value must have the AttributeValue variant of the attribute it is compared
+// with: `uid` is a string, `ver` is a number. With a wrong type, a re-claim by
+// the holder would always be ErrTeamTaken, or every claim ErrUserConflict.
+func TestTeamClaimConditionValueTypesMatchStoredAttributeTypes(t *testing.T) {
 	api := &recordingAPI{}
 	st := NewWithAPI(api, "test-table")
-	ctx := context.Background()
+	profile, err := st.userItem(&lineupapi.User{ID: "alice", Memberships: []lineupapi.Membership{
+		{Platform: lineupapi.PlatformFantrax, LeagueID: "lg", TeamID: "team-old"},
+	}}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.profile = profile
+	m := lineupapi.Membership{Platform: lineupapi.PlatformFantrax, LeagueID: "lg", TeamID: "team-new"}
+	if err := st.ClaimFantraxMembership(context.Background(), "alice", m); err != nil {
+		t.Fatal(err)
+	}
+	if api.lastTransact == nil {
+		t.Fatal("ClaimFantraxMembership never called TransactWriteItems")
+	}
+	items := api.lastTransact.TransactItems
+	if len(items) != 3 || items[0].Put == nil || items[1].Put == nil || items[2].Delete == nil {
+		t.Fatalf("transaction = %+v, want Put(claim), Put(profile), Delete(old claim)", items)
+	}
+	assertBound(t, "new claim", items[0].Put.ConditionExpression, "attribute_not_exists(pk) OR uid = :uid",
+		items[0].Put.ExpressionAttributeValues[":uid"], items[0].Put.Item["uid"])
+	assertBound(t, "profile", items[1].Put.ConditionExpression, "ver = :v",
+		items[1].Put.ExpressionAttributeValues[":v"], items[1].Put.Item["ver"])
+	assertBound(t, "old claim", items[2].Delete.ConditionExpression, "attribute_not_exists(pk) OR uid = :uid",
+		items[2].Delete.ExpressionAttributeValues[":uid"], items[0].Put.Item["uid"])
+}
 
-	// ClaimTeam issues a PutItem for the TEAM# claim, then reads the user back
-	// with GetUser (which the zero-value recordingAPI answers as "not found")
-	// before writing the profile via PutUser — so ClaimTeam itself returns
-	// ErrUserConflict here. That happens strictly after the PutItem this test
-	// inspects, so lastPut is already populated by the time it returns.
-	_ = st.ClaimTeam(ctx, "alice", "team-7")
+// TestDeleteUserDeletesAreConditional checks the raw deletes: each claim on the
+// uid, the profile on its version, and the profile last.
+func TestDeleteUserDeletesAreConditional(t *testing.T) {
+	api := &recordingAPI{}
+	st := NewWithAPI(api, "test-table")
+	profile, err := st.userItem(&lineupapi.User{ID: "alice", Email: "a@example.test", TeamID: "team-7"}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.profile = profile
+	if err := st.DeleteUser(context.Background(), "alice"); err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, d := range api.deletes {
+		pk := strAttr(d.Key["pk"])
+		order = append(order, pk)
+		if pk == "USER#alice" {
+			assertBound(t, pk, d.ConditionExpression, "ver = :v", d.ExpressionAttributeValues[":v"], profile["ver"])
+			continue
+		}
+		assertBound(t, pk, d.ConditionExpression, "uid = :uid", d.ExpressionAttributeValues[":uid"], s("alice"))
+	}
+	if want := []string{"EMAIL#a@example.test", "TEAM#team-7", "USER#alice"}; !slices.Equal(order, want) {
+		t.Fatalf("deletes = %v, want %v", order, want)
+	}
+}
 
-	if api.lastPut == nil {
-		t.Fatal("ClaimTeam never called PutItem")
+func assertBound(t *testing.T, what string, expr *string, wantExpr string, bound, stored types.AttributeValue) {
+	t.Helper()
+	if expr == nil || *expr != wantExpr {
+		t.Fatalf("%s: condition = %v, want %q", what, expr, wantExpr)
 	}
-	boundUID, ok := api.lastPut.ExpressionAttributeValues[":uid"]
-	if !ok {
-		t.Fatal("PutItemInput carries no :uid expression attribute value")
-	}
-	storedUID, ok := api.lastPut.Item["uid"]
-	if !ok {
-		t.Fatal("PutItemInput's Item carries no `uid` attribute")
-	}
-	if typeName(boundUID) != typeName(storedUID) {
-		t.Fatalf("condition binds :uid as %s but the item's own `uid` attribute is %s; "+
-			"a type mismatch would make `uid = :uid` permanently false and turn every "+
-			"same-uid re-claim into a false ErrTeamTaken", typeName(boundUID), typeName(storedUID))
-	}
-	if _, ok := boundUID.(*types.AttributeValueMemberS); !ok {
-		t.Fatalf(":uid bound as %s, want *types.AttributeValueMemberS to match `uid`'s stored type", typeName(boundUID))
+	if bound == nil || typeName(bound) != typeName(stored) {
+		t.Fatalf("%s: condition %q binds a %s but the attribute is a %s; DynamoDB compares type "+
+			"and value, so it can never be true", what, wantExpr, typeName(bound), typeName(stored))
 	}
 }
 

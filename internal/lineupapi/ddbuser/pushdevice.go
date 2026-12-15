@@ -73,8 +73,7 @@ func (st *Store) PutPushDevice(ctx context.Context, uid lineupapi.UserID, d line
 	// read-check-delete rather than a transaction: the only way two users race
 	// on ONE physical device's token is that device re-registering within the
 	// same instant under both accounts, and the loser's stale row self-heals
-	// on the next launch's re-registration — the same accepted window as
-	// DeleteUser's claim release.
+	// on the next launch's re-registration.
 	got, err := st.api.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName: aws.String(st.table), Key: st.key(pushTokenPK(d.Token), pointerSK),
 	})
@@ -180,25 +179,12 @@ func (st *Store) DeletePushDevice(ctx context.Context, uid lineupapi.UserID, id 
 }
 
 // releasePushToken deletes the PUSHTOKEN# pointer when it still names this
-// user, mirroring the guarded claim release in DeleteUser: a pointer mid-steal
-// must never lose another user's entry.
+// user: a pointer that moved to another user must never be lost.
 func (st *Store) releasePushToken(ctx context.Context, token string, uid lineupapi.UserID) error {
 	if token == "" {
 		return nil
 	}
-	got, err := st.api.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(st.table), Key: st.key(pushTokenPK(token), pointerSK),
-	})
-	if err != nil {
-		return err
-	}
-	if len(got.Item) == 0 || strAttr(got.Item["uid"]) != string(uid) {
-		return nil
-	}
-	_, err = st.api.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-		TableName: aws.String(st.table), Key: st.key(pushTokenPK(token), pointerSK),
-	})
-	return err
+	return st.releaseClaim(ctx, pushTokenPK(token), uid)
 }
 
 // releasePushTokensIn is DeleteUser's hook: any swept item that is a push
