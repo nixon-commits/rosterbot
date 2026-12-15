@@ -433,3 +433,18 @@ func TestFootballPickups_MarkerFamilyAndSnapshotPointer(t *testing.T) {
 		}
 	}
 }
+
+// The Infra page cannot tell a dead producer from a winter without this
+// decision. If this test fails for a new artifact, read the season gate
+// (cmd/season_gate.go) for the job that writes it: InSeasonOnly if the gate
+// stops that job, else YearRound (rosterbot-3wg5).
+func TestAll_EveryArtifactDeclaresACadence(t *testing.T) {
+	for _, a := range All() {
+		if a.Cadence != YearRound && a.Cadence != InSeasonOnly {
+			t.Errorf("%s: no Cadence. Declare YearRound or InSeasonOnly", a.Name)
+		}
+		if a.Cadence == InSeasonOnly && a.OffSeasonMaxAge != 0 {
+			t.Errorf("%s: OffSeasonMaxAge has no effect on an InSeasonOnly artifact", a.Name)
+		}
+	}
+}

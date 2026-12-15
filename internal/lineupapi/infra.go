@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nixon-commits/rosterbot/internal/analysis"
 	"github.com/nixon-commits/rosterbot/internal/statestore/layout"
 	"github.com/nixon-commits/rosterbot/internal/wiretime"
 )
@@ -64,7 +63,7 @@ type PrefixListing struct {
 	Partitions []string `json:"partitions,omitempty"`
 
 	// SkippedDays holds the days under this prefix whose ONLY object is a
-	// deliberate-skip marker (internal/analysis.SkipMarkerFilename) — a day the
+	// deliberate-skip marker (see IsSkipMarker for the names) — a day the
 	// producer ran and judged ungradeable, as opposed to one it never reached.
 	// Always a subset of Partitions: the marker registers its dt= day, which is
 	// what closed the false All-Star-break gaps in rosterbot-u9u, and is
@@ -211,6 +210,10 @@ type ArtifactStatus struct {
 	// would file that person under a label meaning "ignore this".
 	DormantTenants int `json:"dormant_tenants,omitempty"`
 
+	// OffSeason is true when this row's age was not judged, because its
+	// producer stops outside the season and the season is over.
+	OffSeason bool `json:"off_season,omitempty"`
+
 	Error string `json:"error,omitempty"`
 }
 
@@ -228,6 +231,10 @@ type InfraStatus struct {
 	// rosterbot-4e1j rather than the latent half.
 	GeneratedAt wiretime.Time    `json:"generated_at"`
 	Artifacts   []ArtifactStatus `json:"artifacts"`
+
+	// Season is the season that the verdicts above used. Nil when no source is
+	// configured.
+	Season *InfraSeason `json:"season,omitempty"`
 }
 
 // artifactHealth judges one listing against the artifact's expectations.
@@ -255,7 +262,13 @@ const partitionLayout = "2006-01-02"
 // most of the day and would otherwise show as a permanent-looking gap every
 // morning — the kind of false alarm that trains you to ignore the page.
 func findGaps(partitions []string, now time.Time) []string {
-	if len(partitions) < 2 {
+	return findGapsThrough(partitions, "", now)
+}
+
+// findGapsThrough is findGaps with a later last day than the newest partition.
+// A through that is empty or earlier has no effect.
+func findGapsThrough(partitions []string, through string, now time.Time) []string {
+	if len(partitions) == 0 {
 		return nil
 	}
 	days := make([]string, len(partitions))
@@ -266,7 +279,7 @@ func findGaps(partitions []string, now time.Time) []string {
 	if err != nil {
 		return nil
 	}
-	last, err := time.ParseInLocation(partitionLayout, days[len(days)-1], time.UTC)
+	last, err := time.ParseInLocation(partitionLayout, max(days[len(days)-1], through), time.UTC)
 	if err != nil {
 		return nil
 	}
@@ -541,6 +554,12 @@ func buildStatus(ctx context.Context, lister InfraLister, artifacts []layout.Art
 // behaviour, so the plain entry point stays honest for the single-tenant cases
 // (`serve`, and every test that has one tenant by construction).
 func buildStatusFor(ctx context.Context, lister InfraLister, artifacts []layout.Artifact, now time.Time, filter tenantFilter) InfraStatus {
+	return buildStatusIn(ctx, lister, artifacts, now, filter, nil)
+}
+
+// buildStatusIn is buildStatusFor with a season calendar. A nil calendar knows
+// no season, so it judges each artifact as if its producer runs all year.
+func buildStatusIn(ctx context.Context, lister InfraLister, artifacts []layout.Artifact, now time.Time, filter tenantFilter, cal *seasonCalendar) InfraStatus {
 	st := InfraStatus{GeneratedAt: wiretime.New(now), Artifacts: make([]ArtifactStatus, 0, len(artifacts))}
 	// A prefix can be needed twice — once as its own row, once as another
 	// artifact's RecoveryInput — and listing it twice would double the S3 calls
@@ -548,6 +567,8 @@ func buildStatusFor(ctx context.Context, lister InfraLister, artifacts []layout.
 	list := newPrefixCache(lister)
 
 	for _, a := range artifacts {
+		// From here a.MaxAge is the limit that applies on this date.
+		a, offSeason := cal.judged(a, now)
 		row := ArtifactStatus{
 			Name:        a.Name,
 			Prefix:      a.S3Prefix,
@@ -555,6 +576,7 @@ func buildStatusFor(ctx context.Context, lister InfraLister, artifacts []layout.
 			Producer:    a.Producer,
 			NoBackfill:  a.NoBackfill,
 			Partitioned: a.Partitioned,
+			OffSeason:   offSeason,
 		}
 		if a.MaxAge > 0 {
 			row.MaxAgeSeconds = a.MaxAge.Seconds()
@@ -624,7 +646,7 @@ func buildStatusFor(ctx context.Context, lister InfraLister, artifacts []layout.
 			sort.Strings(days)
 			row.Partitions = len(days)
 			row.LatestPartition = days[len(days)-1]
-			row.Gaps = findGaps(days, now)
+			row.Gaps = cal.gaps(a, days, now)
 
 			// A gap is only a health FAILURE where the day cannot be recovered.
 			// Grades can be re-graded from archived snapshots; team values
@@ -673,7 +695,7 @@ func buildStatusFor(ctx context.Context, lister InfraLister, artifacts []layout.
 					}
 					td := append([]string(nil), t.Partitions...)
 					sort.Strings(td)
-					for _, g := range findGaps(td, now) {
+					for _, g := range cal.gaps(a, td, now) {
 						label := g
 						if qualify {
 							label = uid + "/" + g
@@ -729,6 +751,7 @@ func buildStatusFor(ctx context.Context, lister InfraLister, artifacts []layout.
 
 		st.Artifacts = append(st.Artifacts, row)
 	}
+	st.Season = cal.status(now)
 	return st
 }
 
@@ -737,8 +760,8 @@ func (cfg Config) handleInfra(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotImplemented, "infra status not configured")
 		return
 	}
-	st := buildStatusFor(r.Context(), cfg.Infra, layout.All(), time.Now().UTC(),
-		cfg.liveTenants(r.Context()))
+	st := buildStatusIn(r.Context(), cfg.Infra, layout.All(), time.Now().UTC(),
+		cfg.liveTenants(r.Context()), cfg.infraSeasons(r.Context()))
 	writeJSON(w, http.StatusOK, st)
 }
 
@@ -815,7 +838,7 @@ func (f *FileInfraStore) ListPrefix(ctx context.Context, prefix string) (PrefixL
 			parts[m[1]] = true
 		}
 		if m := dtDirRe.FindStringSubmatch(rel); m != nil {
-			if pathpkg.Base(rel) == analysis.SkipMarkerFilename {
+			if IsSkipMarker(pathpkg.Base(rel)) {
 				markerDays[m[1]] = true
 			} else {
 				dataDays[m[1]] = true

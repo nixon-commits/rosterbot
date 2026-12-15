@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nixon-commits/rosterbot/internal/analysis"
 	"github.com/nixon-commits/rosterbot/internal/lineupapi"
 	"github.com/nixon-commits/rosterbot/internal/s3blob"
 	"github.com/nixon-commits/rosterbot/internal/statestore/layout"
@@ -118,7 +117,7 @@ func (s *InfraStore) ListPrefix(ctx context.Context, prefix string) (lineupapi.P
 
 		// The basename is the only signal available: this lister holds
 		// ListBucket and no GetObject, so it can never open the body.
-		isSkipMarker := pathpkg.Base(rel) == analysis.SkipMarkerFilename
+		isSkipMarker := lineupapi.IsSkipMarker(pathpkg.Base(rel))
 
 		if m := userRe.FindStringSubmatch(rel); m != nil {
 			uid := m[1]

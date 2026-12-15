@@ -45,12 +45,17 @@ const HELP = {
     "rather than none: a reconnect, or reactivating the account. Until then " +
     "their tab shows nothing new.",
   skipped:
-    "The producer ran on these days and correctly found nothing to record — no " +
-    "rostered player appeared in a game, so there was nothing to grade. Each " +
-    "one carries a marker object naming the reason and the counts behind it.\n\n" +
+    "The producer ran on these days and correctly found nothing to record: no " +
+    "rostered player appeared in a game, or the team had no scoring matchup (a " +
+    "bye, or a round after an elimination). Each one carries a marker object " +
+    "naming the reason.\n\n" +
     "They are listed because the marker is what stops them being counted as " +
     "missing, which also made them indistinguishable from a graded day. A day " +
     "here needs no action; a day under 'missing' does.",
+  offseason:
+    "The job that writes this stops outside the baseball season, so its age is " +
+    "not a fault now. Days that were missed during the season still show as " +
+    "missing.",
   lostgap:
     "A day is graded by joining its actual results against the projection " +
     "snapshot captured on that day. These days have no snapshot — the job that " +
@@ -149,6 +154,7 @@ function artifactCard(a) {
     bits.push(`<span class="muted">empty</span>`);
   }
   if (!a.durable) bits.push(`<span class="muted">ephemeral</span> <span data-help="ephemeral"></span>`);
+  if (a.off_season) bits.push(`<span class="muted">off-season</span> <span data-help="offseason"></span>`);
   if (a.producer) bits.push(`<span class="muted">← ${escapeHtml(a.producer)}</span>`);
 
   let detail = "";
@@ -301,12 +307,19 @@ export async function renderInfra(root) {
     ? `<span class="badge health-stale">${problems} need${problems === 1 ? "s" : ""} attention</span>`
     : `<span class="badge health-ok">All healthy</span>`;
 
+  // Without the season dates, the server judges each row as if it is in season.
+  const seasonNote =
+    status.season && !status.season.known
+      ? `<p class="muted">Season dates could not be read, so rows can look stale or have gaps only because it is the off-season.</p>`
+      : "";
+
   root.innerHTML = `
     <div class="infra-summary">
       ${summary}
       <span class="muted">read live · ${new Date(status.generated_at).toLocaleTimeString()}</span>
       <button id="infra-refresh" type="button">Refresh</button>
     </div>
+    ${seasonNote}
     <div class="infra-grid">${items.map(artifactCard).join("")}</div>
   `;
 
