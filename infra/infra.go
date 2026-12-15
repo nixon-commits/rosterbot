@@ -1843,6 +1843,14 @@ func NewInfraStack(scope constructs.Construct, id string, props *InfraStackProps
 	stateBucket.GrantRead(opsNotifyFn, jsii.String(tenantRosterPrefix+"*"))
 	dispatchFn.AddEnvironment(jsii.String("STATE_BUCKET"), stateBucket.BucketName(), nil)
 
+	// Both Lambdas are invoked asynchronously, so an event that fails every
+	// attempt is dropped. See async_failure.go for what keeps the event and who
+	// hears about it (rosterbot-a4vn).
+	addAsyncFailurePath(stack, []asyncFunction{
+		{"OpsNotify", opsNotifyFn, "an ops alert was not sent"},
+		{"Dispatch", dispatchFn, "a per-tenant job was not launched for some or all tenants"},
+	})
+
 	for _, j := range jobs {
 		r := awsevents.NewRule(stack, jsii.String(j.id+"Rule"), &awsevents.RuleProps{
 			Schedule: awsevents.Schedule_Expression(jsii.String(j.cron)),
