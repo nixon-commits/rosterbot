@@ -797,13 +797,11 @@ func defaultBrowserLogin() loginEvidence {
 	// Fantrax accepted the sign-in and the failure came after it; no cookie
 	// means we never got a session and the existing evidence probes decide why.
 	//
-	// HONEST LIMIT: against the pinned fork this cannot yet fire in production.
-	// LoginWithBrowser returns `nil, outcome, err` on all three of its
-	// post-persistence error paths (os.Create, json.Marshal, f.Write), so the
-	// cookie it proved it had is discarded before we see it — which is why the
-	// filed 2026-08-17 incident classified as a challenge/timeout. This is the
-	// seam the evidence will arrive at once the fork stops discarding it; it is
-	// NOT a claim that the filed incident is fixed end to end.
+	// The pinned fork delivers this case: if LoginWithBrowser cannot write its
+	// cache file, it returns the cookies WITH the error (cacheLoginCookies). An
+	// older fork returned no cookies there, so the 2026-08-17 incident was
+	// recorded as a challenge or timeout (rosterbot-k957). A failed login, or a
+	// failed read of the browser cookies, still returns none, and is ev.Err.
 	if err != nil {
 		if ev.FXRM != "" {
 			ev.PersistErr = err

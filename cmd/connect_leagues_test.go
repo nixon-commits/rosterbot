@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nixon-commits/rosterbot/internal/fantrax"
 	"github.com/nixon-commits/rosterbot/internal/lineupapi"
@@ -44,7 +47,7 @@ func TestConnectTenant_RecordsTheOnlyLeagueAsAMembership(t *testing.T) {
 
 	want := []lineupapi.Membership{{
 		Platform: lineupapi.PlatformFantrax, LeagueID: "lg1", TeamID: "tenant-team",
-		DisplayName: "Dynasty One", Writable: true, AutoApply: false,
+		DisplayName: "Dynasty One", AutoApply: false,
 	}}
 	if !reflect.DeepEqual(conns.memberships, want) {
 		t.Errorf("memberships = %+v, want %+v", conns.memberships, want)
@@ -291,4 +294,83 @@ func TestConnectTenant_ALeagueProblemNeverFailsAProvenConnection(t *testing.T) {
 			t.Error("the league request has no deadline; the Fantrax client sets none")
 		}
 	})
+}
+
+// roundTrip stands in for the network under every client that sets no
+// transport, the fork's included.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func withTransport(t *testing.T, rt http.RoundTripper) {
+	t.Helper()
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	http.DefaultTransport = rt
+}
+
+// The limit must cover every request that myLeagues makes. The fork's
+// NewClient sends a login request with no context and no timeout, so a limit
+// on the list request alone does not stop a hang. The test above replaces
+// deps.leagues and cannot see that. This one hangs the network itself.
+func TestMyLeagues_TheLimitCoversEveryRequest(t *testing.T) {
+	t.Setenv("FANTRAX_LEAGUE_ID", "lg1")
+	t.Setenv("FANTRAX_COOKIES", "FX_RM=x")
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	withTransport(t, roundTrip(func(r *http.Request) (*http.Response, error) {
+		select {
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		case <-release:
+			return nil, errors.New("released by the test")
+		}
+	}))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := myLeagues(ctx); done <- err }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("err = %v, want the deadline", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("myLeagues did not stop at its deadline")
+	}
+}
+
+// With no installed session, the fork starts a headless login, which no
+// context bounds. myLeagues must refuse first.
+func TestMyLeagues_RefusesWithNoInstalledSession(t *testing.T) {
+	t.Setenv("FANTRAX_COOKIES", "")
+	// The fork reads its cookie file from the working directory.
+	t.Chdir(t.TempDir())
+	t.Setenv("FANTRAX_USERNAME", "")
+	t.Setenv("FANTRAX_PASSWORD", "")
+	withTransport(t, roundTrip(func(*http.Request) (*http.Response, error) {
+		t.Error("a request was sent with no session")
+		return nil, errors.New("no network")
+	}))
+	if _, err := myLeagues(context.Background()); err == nil || !strings.Contains(err.Error(), "no installed") {
+		t.Errorf("err = %v, want a refusal that names the missing session", err)
+	}
+}
+
+// The request uses the session that fantraxLogin installed.
+func TestMyLeagues_SendsTheInstalledSession(t *testing.T) {
+	t.Setenv("FANTRAX_COOKIES", "FX_RM=installed")
+	withTransport(t, roundTrip(func(r *http.Request) (*http.Response, error) {
+		if got := r.Header.Get("Cookie"); got != "FX_RM=installed" {
+			t.Errorf("Cookie = %q", got)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(
+			`{"responses":[{"data":{"userInfo":{"userId":"u1"},"leagues":[{"sport":"MLB","leaguesTeams":[` +
+				`{"league":"One","leagueId":"lg1","teamId":"tm1"}]}]}}]}`))}, nil
+	}))
+	got, err := myLeagues(context.Background())
+	if err != nil || len(got) != 1 || got[0].LeagueID != "lg1" {
+		t.Errorf("got %+v, %v; want lg1", got, err)
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -267,6 +268,7 @@ func (s *FileUserStore) ClaimFantraxMembership(_ context.Context, id UserID, m M
 	if !ok {
 		return ErrUserConflict
 	}
+	replaced := u.FantraxTeamIn(m.LeagueID)
 	if err := u.UpsertFantraxMembership(m); err != nil {
 		return err
 	}
@@ -277,7 +279,26 @@ func (s *FileUserStore) ClaimFantraxMembership(_ context.Context, id UserID, m M
 	if err := writeAtomic(s.claimPath("team", m.TeamID), []byte(id)); err != nil {
 		return err
 	}
-	return writeAtomic(s.profilePath(id), data)
+	if err := writeAtomic(s.profilePath(id), data); err != nil {
+		return err
+	}
+	if replaced == "" || slices.Contains(u.FantraxTeamIDs(), replaced) {
+		return nil
+	}
+	return s.releaseTeamClaim(id, replaced)
+}
+
+// releaseTeamClaim removes teamID's claim if id holds it. The caller holds the
+// mutex.
+func (s *FileUserStore) releaseTeamClaim(id UserID, teamID string) error {
+	holder, held, err := s.claimHolder("team", teamID)
+	if err != nil || !held || holder != id {
+		return err
+	}
+	if err := os.Remove(s.claimPath("team", teamID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (s *FileUserStore) ReleaseTeam(_ context.Context, id UserID, teamID string) error {
@@ -300,14 +321,7 @@ func (s *FileUserStore) ReleaseTeam(_ context.Context, id UserID, teamID string)
 			return err
 		}
 	}
-	holder, held, err := s.claimHolder("team", teamID)
-	if err != nil || !held || holder != id {
-		return err
-	}
-	if err := os.Remove(s.claimPath("team", teamID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
+	return s.releaseTeamClaim(id, teamID)
 }
 
 func (s *FileUserStore) Credentials(_ context.Context, id UserID) ([]webauthn.Credential, error) {

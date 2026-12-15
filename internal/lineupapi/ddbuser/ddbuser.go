@@ -23,6 +23,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -368,14 +369,21 @@ func (st *Store) ClaimFantraxMembership(ctx context.Context, id lineupapi.UserID
 			return err
 		}
 		if !ok {
-			return lineupapi.ErrUserConflict
+			// The user was deleted after the first read. That delete could
+			// not know the claim written above, so it is removed here. A
+			// claim with no user blocks the team for everybody.
+			return errors.Join(lineupapi.ErrUserConflict, st.releaseTeamClaim(ctx, id, m.TeamID))
 		}
+		replaced := u.FantraxTeamIn(m.LeagueID)
 		if err := u.UpsertFantraxMembership(m); err != nil {
 			return err
 		}
 		err = st.PutUser(ctx, u)
 		if err == nil {
-			return nil
+			if replaced == "" || slices.Contains(u.FantraxTeamIDs(), replaced) {
+				return nil
+			}
+			return st.releaseTeamClaim(ctx, id, replaced)
 		}
 		if !errors.Is(err, lineupapi.ErrUserConflict) {
 			return err
@@ -413,7 +421,13 @@ func (st *Store) ReleaseTeam(ctx context.Context, id lineupapi.UserID, teamID st
 	if !cleared {
 		return lineupapi.ErrUserConflict
 	}
+	return st.releaseTeamClaim(ctx, id, teamID)
+}
 
+// releaseTeamClaim deletes the pointer of teamID if id holds it. It reads and
+// then deletes, like DeleteUser. While id holds the pointer, no other user can
+// take it, so only a second release by the same user can race this one.
+func (st *Store) releaseTeamClaim(ctx context.Context, id lineupapi.UserID, teamID string) error {
 	got, err := st.api.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName: aws.String(st.table), Key: st.key(teamPK(teamID), pointerSK),
 	})

@@ -94,6 +94,20 @@ func TestParseAccountLeaguesRefusesARowWithoutALeagueID(t *testing.T) {
 	}
 }
 
+// RosterBot uses baseball rows only. A bad football row must not cost the user
+// their baseball leagues. A group with no sport could be baseball, so it fails.
+func TestParseAccountLeaguesIgnoresABadRowOfAnotherSport(t *testing.T) {
+	body := strings.Replace(loginLeaguesBody, `"leagueId":"lg3"`, `"leagueId":""`, 1)
+	got, err := ParseAccountLeagues([]byte(body))
+	if err != nil || len(got) != 2 || got[0].LeagueID != "lg1" || got[1].LeagueID != "lg2" {
+		t.Errorf("got %+v, %v; want lg1 and lg2", got, err)
+	}
+	body = strings.Replace(body, `"sport":"NFL"`, `"sport":""`, 1)
+	if got, err := ParseAccountLeagues([]byte(body)); err == nil {
+		t.Errorf("no sport and no league id: got %+v with no error", got)
+	}
+}
+
 // A commissioner can run a league and have no team in it. How Fantrax lists
 // that league is not measured. If it lists it with no team id, the row must
 // not hide the leagues that do have a team.

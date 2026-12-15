@@ -359,6 +359,53 @@ func Run(t *testing.T, newStore func(t *testing.T) lineupapi.UserStore) {
 		}
 	})
 
+	// A different team in the same league replaces the old one on the profile.
+	// After that write nothing names the old team, so DeleteUser cannot
+	// release it. The claim must come off here, or the team stays poisoned.
+	t.Run("ClaimFantraxMembershipReleasesTheTeamItReplaces", func(t *testing.T) {
+		s, alice := seed(t)
+		bob := newUser("bob")
+		if err := s.CreateUser(ctx, bob); err != nil {
+			t.Fatal(err)
+		}
+		m := lineupapi.Membership{Platform: lineupapi.PlatformFantrax, LeagueID: "lg-2", TeamID: "team-old"}
+		if err := s.ClaimFantraxMembership(ctx, alice.ID, m); err != nil {
+			t.Fatal(err)
+		}
+		m.TeamID = "team-new"
+		if err := s.ClaimFantraxMembership(ctx, alice.ID, m); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ClaimTeam(ctx, bob.ID, "team-new"); !errors.Is(err, lineupapi.ErrTeamTaken) {
+			t.Fatalf("bob on alice's new team = %v, want ErrTeamTaken", err)
+		}
+		if err := s.ClaimTeam(ctx, bob.ID, "team-old"); err != nil {
+			t.Fatalf("bob on the team alice no longer has = %v, want nil", err)
+		}
+	})
+
+	// The replaced team can still be on the profile in another place. Its
+	// claim must then stay, or a second user could take a team that is held.
+	t.Run("ClaimFantraxMembershipKeepsAReplacedTeamThatIsStillUsed", func(t *testing.T) {
+		s, alice := seed(t)
+		bob := newUser("bob")
+		if err := s.CreateUser(ctx, bob); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ClaimTeam(ctx, alice.ID, "team-1"); err != nil {
+			t.Fatal(err)
+		}
+		for _, team := range []string{"team-1", "team-2"} {
+			m := lineupapi.Membership{Platform: lineupapi.PlatformFantrax, LeagueID: "lg-2", TeamID: team}
+			if err := s.ClaimFantraxMembership(ctx, alice.ID, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.ClaimTeam(ctx, bob.ID, "team-1"); !errors.Is(err, lineupapi.ErrTeamTaken) {
+			t.Fatalf("bob on alice's original team = %v, want ErrTeamTaken", err)
+		}
+	})
+
 	t.Run("DeleteUserReleasesEveryMembershipTeamClaim", func(t *testing.T) {
 		s, alice := seed(t)
 		bob := newUser("bob")

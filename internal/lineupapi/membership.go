@@ -43,6 +43,11 @@ type Membership struct {
 	// Stored rather than derived from Platform at each call site: a capability
 	// check that is a field read cannot be got wrong by a third platform the
 	// way a repeated string comparison can.
+	//
+	// Of the Fantrax leagues, only the ORIGINAL one is writable for now. The
+	// run path reads one league and one team, so it cannot act on another
+	// league (rosterbot-2d8z.1.2). AllMemberships decides this value. The
+	// stored one is never read.
 	Writable bool `json:"writable"`
 
 	// AutoApply is the user's consent for the bot to WRITE the lineup of this
@@ -100,16 +105,16 @@ func (u *User) AllMemberships() []Membership {
 	// append onto a fresh slice, never returning u.Memberships itself — a
 	// caller appending to the result would otherwise write into the record.
 	//
-	// Writable is set here from the platform and is never trusted from the
-	// store. Clients read this field to decide whether to offer a write
+	// Writable is set here and is never trusted from the store. It is true
+	// for the original Fantrax team only, the one team the run path acts on. Clients read this field to decide whether to offer a write
 	// action, so "every constructor sets it correctly" being a convention
 	// rather than a guarantee is not good enough. A hand-edited record or a
 	// constructor added later would otherwise put a wrong value in front of a
 	// user. m is a copy, so the stored membership is untouched.
 	for _, m := range u.Memberships {
 		if m.Platform == PlatformFantrax {
-			m.Writable = true
-			if m.TeamID == u.TeamID {
+			m.Writable = m.TeamID == u.TeamID
+			if m.Writable {
 				m.AutoApply = u.AutoApply
 			}
 			out = append(out, m)
@@ -155,7 +160,6 @@ func (u *User) UpsertFantraxMembership(m Membership) error {
 	if m.Platform != PlatformFantrax || m.LeagueID == "" || m.TeamID == "" {
 		return ErrInvalidMembership
 	}
-	m.Writable = true
 	for i, have := range u.Memberships {
 		if have.Platform != PlatformFantrax || have.LeagueID != m.LeagueID {
 			continue
@@ -195,6 +199,18 @@ func (u *User) DropFantraxTeam(teamID string) bool {
 	}
 	u.Memberships = kept
 	return changed
+}
+
+// FantraxTeamIn returns the team stored for one Fantrax league, or "" if the
+// profile has no membership for it. A store reads it before an upsert to learn
+// which team the upsert replaces.
+func (u *User) FantraxTeamIn(leagueID string) string {
+	for _, m := range u.Memberships {
+		if m.Platform == PlatformFantrax && m.LeagueID == leagueID {
+			return m.TeamID
+		}
+	}
+	return ""
 }
 
 // FantraxTeamIDs returns every Fantrax team this user holds a claim for: the
@@ -241,7 +257,7 @@ type MembershipOut struct {
 	TeamID      string        `json:"team_id,omitempty"`
 	DisplayName string        `json:"display_name,omitempty"`
 	Writable    bool          `json:"writable"`
-	AutoApply   bool          `json:"auto_apply,omitempty"`
+	AutoApply   bool          `json:"auto_apply"`
 	AddedAt     wiretime.Time `json:"added_at"`
 }
 

@@ -93,8 +93,11 @@ func FetchAccountLeagues(ctx context.Context, c httpDoer) ([]AccountLeague, erro
 // "no leagues" disconnects a user who did nothing wrong, which is the same
 // rule myTeams applies to an empty roster payload in cmd/connect.go.
 //
-// A row with no league id is an error, because it names nothing. A row with no
-// team id is kept, so that one league without a team cannot hide the others.
+// A baseball row with no league id is an error, because it names nothing. The
+// same row in another sport is left out: RosterBot does not use it, and it must
+// not hide the baseball leagues. A group with no sport could be baseball, so it
+// is an error too. A row with no team id is kept, so that one league without a
+// team cannot hide the others.
 func ParseAccountLeagues(body []byte) ([]AccountLeague, error) {
 	var doc struct {
 		PageError *struct {
@@ -142,6 +145,9 @@ func ParseAccountLeagues(body []byte) ([]AccountLeague, error) {
 	for _, group := range *data.Leagues {
 		for _, lt := range group.LeaguesTeams {
 			if lt.LeagueID == "" {
+				if group.Sport != "" && group.Sport != SportMLB {
+					continue
+				}
 				return nil, fmt.Errorf("fantrax account leagues: league %q has no league id", lt.League)
 			}
 			out = append(out, AccountLeague{

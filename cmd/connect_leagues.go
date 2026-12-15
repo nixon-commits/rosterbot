@@ -15,21 +15,26 @@ import (
 	"github.com/nixon-commits/rosterbot/internal/lineupapi"
 )
 
-// leagueListTimeout bounds the league list request. The Fantrax client sets no
-// timeout, and this request is not worth a connect task that never ends.
+// leagueListTimeout bounds the complete myLeagues call. The Fantrax client sets
+// no timeout, and the league list is not worth a connect task that never ends.
 const leagueListTimeout = 60 * time.Second
 
 // myLeagues asks Fantrax for every league of the current session.
 //
-// The client is made with the original league id, as in myTeams. The request
-// itself names no league. A client with an empty league id would also serve,
-// but nobody has measured that.
+// It does NOT use auth_client.NewClient, for two reasons. NewClient sends its
+// own login request with no context and no timeout, so ctx could not stop it.
+// And that request is not necessary: Client.Do adds the installed cookie by
+// itself, and ParseAccountLeagues refuses an answer with no logged-in user. So
+// this sends one request, and ctx bounds it.
+//
+// The cookie check is part of the bound. With no installed cookie and no cache
+// file, Client.Do starts a headless login that ctx cannot stop. fantraxLogin
+// installs the cookie, so the check fails only if that order changes.
 func myLeagues(ctx context.Context) ([]fantrax.AccountLeague, error) {
-	client, err := auth_client.NewClient(os.Getenv("FANTRAX_LEAGUE_ID"), false)
-	if err != nil {
-		return nil, err
+	if os.Getenv("FANTRAX_COOKIES") == "" {
+		return nil, errors.New("no installed Fantrax session")
 	}
-	return fantrax.FetchAccountLeagues(ctx, client)
+	return fantrax.FetchAccountLeagues(ctx, &auth_client.Client{})
 }
 
 // recordLeagues stores every baseball league of the account as a membership,
@@ -129,7 +134,6 @@ func leagueClaims(leagues []fantrax.AccountLeague, originalID string, original t
 				LeagueID:    id,
 				TeamID:      owned[0],
 				DisplayName: names[id],
-				Writable:    true,
 				// AutoApply stays false. Consent to write to a league comes
 				// from the user, one league at a time.
 			})

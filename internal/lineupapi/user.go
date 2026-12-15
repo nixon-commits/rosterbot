@@ -277,17 +277,22 @@ type UserStore interface {
 	// The claim is written before the profile, as in ClaimTeam. A failure
 	// between the two leaves a claim that only this user can take again, so
 	// the same call is safe to repeat. What a repeated call keeps is decided
-	// by User.UpsertFantraxMembership.
+	// by User.UpsertFantraxMembership. If the user is deleted between the two,
+	// the claim is removed again.
 	//
-	// It does not release the claim of a team that a membership had before.
+	// If the league had a different team, the claim of that team is released
+	// after the profile write, unless the profile still uses the team in
+	// another place. After that write nothing names the old team, so no later
+	// DeleteUser could release it.
 	ClaimFantraxMembership(ctx context.Context, id UserID, m Membership) error
 
 	// ReleaseTeam is ClaimTeam's inverse, and the deliberate release that the
 	// reassignment refusals (SetTeam, `user set-team`) point at. It clears the
 	// profile's TeamID when it is teamID and removes the stored Fantrax
-	// membership of that team, then removes teamID's claim when id holds it. A claim held by ANOTHER user is left alone, and an absent user
-	// or an already-released team is not an error: the caller's intent (id no
-	// longer holds teamID) is satisfied either way.
+	// membership of that team, then removes teamID's claim when id holds it. A
+	// claim held by ANOTHER user is left alone, and an absent user or an
+	// already-released team is not an error: the caller's intent (id no longer
+	// holds teamID) is satisfied either way.
 	//
 	// Profile first, claim second, so a failure between the two leaves an
 	// orphaned claim (blocks reuse of a team, and a retry clears it) rather

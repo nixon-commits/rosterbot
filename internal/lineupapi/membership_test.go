@@ -1,7 +1,9 @@
 package lineupapi
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -115,13 +117,14 @@ func TestAllMembershipsForcesSleeperUnwritable(t *testing.T) {
 }
 
 // A stored Fantrax membership is listed with its league id, before Sleeper,
-// and it is writable. The store value of Writable is not trusted either way.
+// and it is NOT writable: the run path acts on the original team only until
+// rosterbot-2d8z.1.2. The store value of Writable is not trusted either way.
 func TestAllMembershipsListsStoredFantraxLeagues(t *testing.T) {
 	u := &User{
 		TeamID: "tm1", AutoApply: true,
 		Memberships: []Membership{
 			{Platform: PlatformSleeper, LeagueID: "s1"},
-			{Platform: PlatformFantrax, LeagueID: "lg2", TeamID: "tm2", DisplayName: "Two", AutoApply: false},
+			{Platform: PlatformFantrax, LeagueID: "lg2", TeamID: "tm2", DisplayName: "Two", AutoApply: false, Writable: true},
 		},
 	}
 	got := u.AllMemberships()
@@ -131,8 +134,8 @@ func TestAllMembershipsListsStoredFantraxLeagues(t *testing.T) {
 	if got[0].Platform != PlatformFantrax || got[0].TeamID != "tm1" || !got[0].AutoApply || !got[0].Writable {
 		t.Errorf("first = %+v, want the projected original league with the user's auto_apply", got[0])
 	}
-	if got[1].LeagueID != "lg2" || got[1].TeamID != "tm2" || got[1].AutoApply || !got[1].Writable {
-		t.Errorf("second = %+v, want stored fantrax lg2, writable, auto_apply off", got[1])
+	if got[1].LeagueID != "lg2" || got[1].TeamID != "tm2" || got[1].AutoApply || got[1].Writable {
+		t.Errorf("second = %+v, want stored fantrax lg2, not writable, auto_apply off", got[1])
 	}
 	if got[2].Platform != PlatformSleeper || got[2].Writable {
 		t.Errorf("third = %+v, want sleeper, not writable", got[2])
@@ -147,8 +150,8 @@ func TestAllMembershipsDoesNotListTheOriginalTeamTwice(t *testing.T) {
 		Memberships: []Membership{{Platform: PlatformFantrax, LeagueID: "lg1", TeamID: "tm1", AutoApply: false}},
 	}
 	got := u.AllMemberships()
-	if len(got) != 1 || got[0].LeagueID != "lg1" {
-		t.Fatalf("got %+v, want only the stored lg1 membership", got)
+	if len(got) != 1 || got[0].LeagueID != "lg1" || !got[0].Writable {
+		t.Fatalf("got %+v, want only the stored lg1 membership, writable", got)
 	}
 }
 
@@ -238,5 +241,17 @@ func TestFantraxTeamIDsCoversTheOriginalAndEveryMembership(t *testing.T) {
 	got := u.FantraxTeamIDs()
 	if len(got) != 2 || got[0] != "tm1" || got[1] != "tm2" {
 		t.Fatalf("FantraxTeamIDs = %v, want [tm1 tm2]", got)
+	}
+}
+
+// "off" must be on the wire, as in /v1/me and /v1/tenants. An absent field
+// reads as "this server does not know", not as "the bot does not write".
+func TestMembershipsOutAlwaysSendsAutoApply(t *testing.T) {
+	b, err := json.Marshal(MembershipsOut([]Membership{{Platform: PlatformFantrax, LeagueID: "lg2", TeamID: "tm2"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"auto_apply":false`) {
+		t.Errorf("wire = %s, want auto_apply:false", b)
 	}
 }

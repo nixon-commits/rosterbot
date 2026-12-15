@@ -419,14 +419,11 @@ func TestClassifyLogin_ARejectedPasswordStillOutranksALingeringCookie(t *testing
 
 // TestDefaultBrowserLogin_KeepsAProvenCookieWhenPersistenceFailed.
 //
-// HONEST LIMIT, and it is the reason this test says "when" rather than "so
-// production is fixed": against the pinned fork this scenario cannot occur.
-// auth_client.LoginWithBrowser returns `nil, outcome, err` on all three of its
-// post-persistence error paths (os.Create, json.Marshal, f.Write), so the
-// cookie it had proved it held is discarded before rosterbot sees it — which is
-// exactly why the filed 2026-08-17 incident classified as a challenge/timeout.
-// This pins OUR side of that seam so the evidence is read correctly the moment
-// the fork stops throwing it away; the fork change is tracked separately.
+// The stub has the shape of the pinned fork: auth_client.LoginWithBrowser
+// returns the cookies WITH the error if it cannot write its cache file. An
+// older fork returned no cookies there, so the 2026-08-17 incident was recorded
+// as a challenge or timeout (rosterbot-k957). This test pins OUR side of that
+// seam. The fork's own tests pin the other side.
 func TestDefaultBrowserLogin_KeepsAProvenCookieWhenPersistenceFailed(t *testing.T) {
 	restore := browserLoginFn
 	t.Cleanup(func() { browserLoginFn = restore })
