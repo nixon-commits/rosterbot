@@ -24,16 +24,31 @@ type tenantStores struct {
 	// defaultTenant answers for the bearer-token caller, which has no UserID by
 	// construction. See For.
 	defaultTenant lineupapi.UserID
+	// open opens one store of a league view. A test replaces it to see the
+	// prefix, which s3lineup.Store does not show.
+	open func(ctx context.Context, bucket, prefix string) (lineupapi.ObjectStore, error)
 
 	mu   sync.Mutex
 	sets map[lineupapi.UserID]lineupapi.TenantView
+	// leagues holds the views of leagues that are not the original one. It
+	// cannot grow without bound: lineupapi passes only a stored membership.
+	leagues map[leagueKey]lineupapi.LeagueView
+}
+
+type leagueKey struct {
+	uid    lineupapi.UserID
+	league string
 }
 
 func newTenantStores(bucket string, defaultTenant lineupapi.UserID) *tenantStores {
 	return &tenantStores{
 		bucket:        bucket,
 		defaultTenant: defaultTenant,
-		sets:          map[lineupapi.UserID]lineupapi.TenantView{},
+		open: func(ctx context.Context, bucket, prefix string) (lineupapi.ObjectStore, error) {
+			return s3lineup.New(ctx, bucket, prefix)
+		},
+		sets:    map[lineupapi.UserID]lineupapi.TenantView{},
+		leagues: map[leagueKey]lineupapi.LeagueView{},
 	}
 }
 
@@ -72,6 +87,48 @@ func (t *tenantStores) For(ctx context.Context, uid lineupapi.UserID) (lineupapi
 
 	t.mu.Lock()
 	t.sets[uid] = v
+	t.mu.Unlock()
+	return v, nil
+}
+
+// ForLeague returns the caller's stores for one league that is not the original
+// one. An empty uid is the bearer caller, as in For.
+//
+// An empty league is an error. PrefixIn gives the original league's prefix for
+// it, so this would serve that league's data under another name.
+func (t *tenantStores) ForLeague(ctx context.Context, uid lineupapi.UserID, league string) (lineupapi.LeagueView, error) {
+	if uid == "" {
+		uid = t.defaultTenant
+	}
+	if uid == "" || league == "" {
+		return lineupapi.LeagueView{}, fmt.Errorf("league stores need a tenant and a league")
+	}
+	key := leagueKey{uid, league}
+	t.mu.Lock()
+	v, ok := t.leagues[key]
+	t.mu.Unlock()
+	if ok {
+		return v, nil
+	}
+
+	for _, s := range []struct {
+		dst *lineupapi.ObjectStore
+		art layout.Artifact
+	}{
+		{&v.Lineups, layout.Lineup},
+		{&v.AvailablePool, layout.AvailablePool},
+		{&v.RosterValues, layout.RosterValues},
+	} {
+		prefix := s.art.PrefixIn(league, string(uid))
+		store, err := t.open(ctx, t.bucket, prefix)
+		if err != nil {
+			return lineupapi.LeagueView{}, fmt.Errorf("tenant %s: store %s: %w", uid, prefix, err)
+		}
+		*s.dst = store
+	}
+
+	t.mu.Lock()
+	t.leagues[key] = v
 	t.mu.Unlock()
 	return v, nil
 }

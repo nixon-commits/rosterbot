@@ -188,6 +188,24 @@ func (u *User) SetOriginalAutoApply(on bool) {
 	}
 }
 
+// SetLeagueAutoApply records the user's choice for one stored Fantrax league, in
+// memory. It gives false if the profile has no such league, and changes nothing.
+func (u *User) SetLeagueAutoApply(league string, on bool) bool {
+	for i, m := range u.Memberships {
+		if league == "" || m.Platform != PlatformFantrax || m.LeagueID != league {
+			continue
+		}
+		if u.TeamID != "" && m.TeamID == u.TeamID {
+			u.SetOriginalAutoApply(on)
+			return true
+		}
+		u.Memberships[i].AutoApply = on
+		u.Memberships[i].ConsentRecorded = true
+		return true
+	}
+	return false
+}
+
 // UpsertFantraxMembership records one Fantrax league on the profile, in
 // memory. It is the one place that decides what a second write for the same
 // league keeps, so the two stores cannot differ.

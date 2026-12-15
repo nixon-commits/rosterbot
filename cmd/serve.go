@@ -1,12 +1,14 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
 
 	"github.com/nixon-commits/rosterbot/internal/lineupapi"
 	"github.com/nixon-commits/rosterbot/internal/sleeperdir"
+	"github.com/nixon-commits/rosterbot/internal/statestore"
 	"github.com/nixon-commits/rosterbot/internal/statestore/layout"
 	"github.com/spf13/cobra"
 )
@@ -94,6 +96,7 @@ func newServeMux(token string, sessionSecret []byte, lineupDir, webDir string) h
 		// and Simulator workflow — read the deployment's own roster.
 		RosterValues:  lineupapi.NewFileBlobStore(layout.RosterValues.LocalDir, "roster-"),
 		DefaultTeamID: os.Getenv("FANTRAX_TEAM_ID"),
+		Leagues:       localLeagueStores{lineupDir: lineupDir},
 		// Same arrangement for the private reports: projection-site writes
 		// .reports/{model,gap,views}.json, and `serve` reads exactly those
 		// bytes, so the Projections and Views tabs work locally against the
@@ -118,6 +121,26 @@ func newServeMux(token string, sessionSecret []byte, lineupDir, webDir string) h
 		}
 	}
 	return mux
+}
+
+// localLeagueStores reads the local files of a league that is not the original
+// one, where statestore writes them. lineupDir is --dir, as for the original
+// league. The user segment is ROSTERBOT_USER_ID's, because a local run writes
+// its files for that tenant.
+type localLeagueStores struct{ lineupDir string }
+
+func (l localLeagueStores) ForLeague(_ context.Context, _ lineupapi.UserID, league string) (lineupapi.LeagueView, error) {
+	if league == "" {
+		return lineupapi.LeagueView{}, fmt.Errorf("league stores need a league")
+	}
+	lineup := layout.Lineup
+	lineup.LocalDir = l.lineupDir
+	tenant := statestore.Tenant()
+	return lineupapi.LeagueView{
+		Lineups:       lineupapi.NewFileStore(lineup.LocalDirIn(league, tenant)),
+		AvailablePool: lineupapi.NewFileBlobStore(layout.AvailablePool.LocalDirIn(league, tenant), "pool-"),
+		RosterValues:  lineupapi.NewFileBlobStore(layout.RosterValues.LocalDirIn(league, tenant), "roster-"),
+	}, nil
 }
 
 func runServe(cmd *cobra.Command, args []string) error {

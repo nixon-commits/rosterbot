@@ -65,6 +65,11 @@ type Config struct {
 	// that crq.11 left undone.
 	Tenants TenantStores
 
+	// Leagues gives the stores of a league that is not the original one, for
+	// the routes that take league_id. Nil answers 501 for such a league. The
+	// original league never uses it.
+	Leagues LeagueStores
+
 	// DefaultTenant stands in for the bearer-token caller, which has no UserID
 	// by construction, wherever a route needs a PERSON rather than a store:
 	// the Lambda sets it from ROSTERBOT_USER_ID, matching tenantStores.For.
@@ -147,6 +152,7 @@ type Config struct {
 //	GET    /v1/memberships                       -> the caller's own leagues
 //	POST   /v1/memberships                       -> add a Sleeper league
 //	DELETE /v1/memberships/{platform}/{leagueID} -> remove a Sleeper league
+//	POST   /v1/memberships/fantrax/{leagueID}/preferences -> set auto_apply for one Fantrax league
 //	GET    /v1/tenants                           -> every tenant (admin only)
 //	POST   /v1/tenants/invite                    -> mint an enrollment link for a new tenant
 //	POST   /v1/tenants/{id}/status               -> park or reactivate a tenant
@@ -196,6 +202,7 @@ func Handler(cfg Config) http.Handler {
 	mux.HandleFunc("GET /v1/memberships", cfg.handleListMemberships)
 	mux.HandleFunc("POST /v1/memberships", cfg.handleAddMembership)
 	mux.HandleFunc("DELETE /v1/memberships/{platform}/{leagueID}", cfg.handleDeleteMembership)
+	mux.HandleFunc("POST /v1/memberships/fantrax/{leagueID}/preferences", cfg.handleSetLeaguePreferences)
 	mux.HandleFunc("GET /v1/tenants", cfg.handleTenants)
 	// Tenant management (rosterbot-2twx). All under /v1/tenants/, which the
 	// adminOnlyRoutes prefix gates as a unit; TestTenantStatus_MemberForbidden
@@ -265,7 +272,7 @@ func Handler(cfg Config) http.Handler {
 }
 
 func (cfg Config) handleLineup(w http.ResponseWriter, r *http.Request) {
-	view, ok := cfg.requireTenantView(w, r)
+	view, _, ok := cfg.requireLeagueView(w, r)
 	if !ok {
 		return
 	}
@@ -276,7 +283,7 @@ func (cfg Config) handleLineup(w http.ResponseWriter, r *http.Request) {
 // 404 is the ordinary answer — most accounts have never run one — so the client
 // treats absence as "no preview", not as an error.
 func (cfg Config) handleLineupPreview(w http.ResponseWriter, r *http.Request) {
-	view, ok := cfg.requireTenantView(w, r)
+	view, _, ok := cfg.requireLeagueView(w, r)
 	if !ok {
 		return
 	}

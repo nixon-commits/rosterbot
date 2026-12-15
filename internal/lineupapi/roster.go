@@ -10,10 +10,11 @@ import (
 //
 // Passthrough via serveBlob like /v1/pool/available, so the producer owns the
 // schema and this package never parses the bytes. The key is the TEAM ID, so
-// "whose roster" is decided here, once, by teamIDFor — and never by anything
-// the request carries.
+// "whose roster" is decided here, once: by teamIDFor for the original league,
+// and by the caller's stored membership for another one. The request can select
+// one of the caller's leagues, and it never carries a team.
 func (cfg Config) handleRosterValues(w http.ResponseWriter, r *http.Request) {
-	view, ok := cfg.requireTenantView(w, r)
+	view, league, ok := cfg.requireLeagueView(w, r)
 	if !ok {
 		return
 	}
@@ -21,6 +22,10 @@ func (cfg Config) handleRosterValues(w http.ResponseWriter, r *http.Request) {
 	// reports that defect (501) rather than a misleading "no team" (404).
 	if view.RosterValues == nil {
 		writeErr(w, http.StatusNotImplemented, "roster values store not configured")
+		return
+	}
+	if league != nil {
+		serveBlob(w, r, view.RosterValues, league.TeamID, "roster values")
 		return
 	}
 	teamID, err := cfg.teamIDFor(r.Context(), CallerFrom(r.Context()))

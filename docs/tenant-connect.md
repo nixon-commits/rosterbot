@@ -63,6 +63,16 @@ The line `connect leagues: N on the account, …` prints on every run that got a
 - Consent is off if the profile cannot be read, or if the profile names another team than the one connect proved.
 - `ReleaseTeam` keeps the choice in `User.AutoApply`, so the renewed league of a year rollover gets it.
 
-**Not done.** No job runs another league, and no job writes `pool/league=<id>/` or `roster/league=<id>/`. No route sets `auto_apply` for one league. Connect does not remove a stored league that Fantrax no longer lists.
+**The routes for one league (rosterbot-2d8z.1.3).** `GET /v1/lineup/today`, `/v1/lineup/preview`, `/v1/roster/values` and `/v1/pool/available` accept `league_id`.
+
+- With no `league_id`, the answer is the original league, from the same stores as before.
+- `requestedLeague` (`internal/lineupapi/leagueview.go`) finds the id in the caller's stored memberships. A league that is not there is `403`. An empty or repeated `league_id` is `400`.
+- The id in the storage key comes from the stored membership, not from the request.
+- A league of the caller with no data is `404`. It is never the data of the original league. Pickups and roster values of another league are always `404` until `rosterbot-2d8z.5` writes them.
+- `LeagueView` has the three stores that exist for each league (design decision D7). The other stores are not in it, so these routes cannot read trades or reports for another league.
+
+`POST /v1/memberships/fantrax/{leagueID}/preferences` sets `auto_apply` for one league. It needs a passkey session. For the original league, it has the same effect as `POST /v1/me/preferences`.
+
+**Not done.** No job runs another league, and no job writes `pool/league=<id>/` or `roster/league=<id>/`. Connect does not remove a stored league that Fantrax no longer lists.
 
 **Not measured.** How Fantrax lists an account with more than one league, a commissioner with no team, or two teams in one league.

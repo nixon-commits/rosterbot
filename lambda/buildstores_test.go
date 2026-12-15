@@ -28,6 +28,7 @@ var nonStoreFields = map[string]string{
 	// shape for `rosterbot serve` and the tests; this provider is what answers
 	// a real request.
 	"Tenants":       "per-caller store provider, built in main from the state bucket",
+	"Leagues":       "the same provider as Tenants, set beside it in main",
 	"DefaultTenant": "the bearer caller's stand-in user id, set in main from ROSTERBOT_USER_ID",
 	"DefaultTeamID": "serve-only FANTRAX_TEAM_ID fallback; the Lambda resolves the team through DefaultTenant",
 	// Not a store and not nilable: an int limit. Zero is the wired value on

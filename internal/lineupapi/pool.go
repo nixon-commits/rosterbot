@@ -16,7 +16,7 @@ const AvailablePoolKey = "available"
 // crowding-out case unrepresentable rather than merely unlikely — the same
 // instinct as lineuprun/emit.go's applyAuthorization.
 func (cfg Config) handleAvailablePool(w http.ResponseWriter, r *http.Request) {
-	view, ok := cfg.requireTenantView(w, r)
+	view, _, ok := cfg.requireLeagueView(w, r)
 	if !ok {
 		return
 	}
