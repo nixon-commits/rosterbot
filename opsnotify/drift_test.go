@@ -64,13 +64,18 @@ func withDriftEnv(t *testing.T, fb codeBuildAPI) {
 	t.Cleanup(func() { builds = prev })
 }
 
-// withGitHub stubs the HTTP seam so no test reaches github.com.
+// withGitHub stubs the HTTP seam so no test reaches github.com. It answers the
+// activity read with one push older than droppedWindow, so a test about the head
+// judges no superseded push; withActivity serves a list of its own.
 func withGitHub(t *testing.T, sha string, ago time.Duration, err error) {
 	t.Helper()
 	prev := httpGet
-	httpGet = func(context.Context, string) ([]byte, error) {
+	httpGet = func(_ context.Context, url string) ([]byte, error) {
 		if err != nil {
 			return nil, err
+		}
+		if strings.Contains(url, "/activity") {
+			return activityBody(push{dBuilt, dBuilt, 72 * time.Hour}), nil
 		}
 		body := fmt.Sprintf(`{"sha":%q,"commit":{"committer":{"date":%q}}}`,
 			sha, driftNow.Add(-ago).Format(time.RFC3339))
@@ -185,10 +190,11 @@ func TestHandleDrift_UnreadableSourcesStayQuietAndDoNotRetry(t *testing.T) {
 // silently pick an older success and under-report the drift.
 func TestNewestSuccessfulBuild_PicksNewestSuccessRegardlessOfOrder(t *testing.T) {
 	withDriftEnv(t, okBuilds())
-	got, err := newestSuccessfulBuild(context.Background(), "p")
+	bs, err := recentBuilds(context.Background(), "p")
 	if err != nil {
 		t.Fatal(err)
 	}
+	got := newestSuccessfulBuild(bs)
 	if got != dBuilt {
 		t.Errorf("got %s, want %s (newest SUCCEEDED, ignoring the newer FAILED)", got, dBuilt)
 	}
@@ -200,10 +206,11 @@ func TestNewestSuccessfulBuild_EmptyWhenNothingSucceeded(t *testing.T) {
 		ids:    []string{"b1"},
 		builds: []cbtypes.Build{build("aaa", time.Hour, cbtypes.StatusTypeFailed)},
 	})
-	got, err := newestSuccessfulBuild(context.Background(), "p")
+	bs, err := recentBuilds(context.Background(), "p")
 	if err != nil {
 		t.Fatal(err)
 	}
+	got := newestSuccessfulBuild(bs)
 	if got != "" {
 		t.Errorf("got %q, want empty", got)
 	}

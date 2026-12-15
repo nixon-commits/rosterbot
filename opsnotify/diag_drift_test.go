@@ -50,11 +50,23 @@ func TestDiagBuildDrift(t *testing.T) {
 	}
 	t.Logf("github  head=%s at=%s", opsalert.ShortSHA(head), at.Format(time.RFC3339))
 
-	built, err := newestSuccessfulBuild(ctx, project)
+	bs, err := recentBuilds(ctx, project)
 	if err != nil {
-		t.Fatalf("newest successful build: %v", err)
+		t.Fatalf("recent builds: %v", err)
 	}
+	built := newestSuccessfulBuild(bs)
 	t.Logf("codebuild newest SUCCEEDED=%s", opsalert.ShortSHA(built))
+
+	pushes, err := supersededPushes(ctx, repo)
+	if err != nil {
+		t.Fatalf("superseded pushes: %v", err)
+	}
+	lost, judged := opsalert.CheckDropped(pushes, confirmedBuilt(bs), driftGrace, droppedWindow, time.Now())
+	t.Logf("activity %d pushes read, %d judged, %d without a build", len(pushes), judged, len(lost.Pushes))
+	if len(lost.Pushes) > 0 {
+		title, body := opsalert.FormatDropped(lost, head, built)
+		t.Logf("VERDICT DROPPED — %s | %s", title, body)
+	}
 
 	d, drifted := opsalert.Check(
 		opsalert.BuildState{HeadSHA: head, HeadTime: at, BuiltSHA: built},
