@@ -1,8 +1,10 @@
 package sleeper
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -229,6 +231,37 @@ func TestPlayersNFLParsesResponseAndCaches(t *testing.T) {
 	if calls != 1 {
 		t.Errorf("server calls = %d, want 1 (second call should be cached)", calls)
 	}
+}
+
+// The fresh read must leave the shared entry alone in both directions: it must
+// not be served from it, and must not write to it, because football-offers
+// reads that entry hourly and its 24-hour lifetime is that job's to spend.
+func TestPlayersNFLFreshNeitherReadsNorWritesTheCache(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_, _ = fmt.Fprintf(w, `{"1": {"player_id": "1", "last_name": "Fetch%d"}}`, calls)
+	}))
+	defer srv.Close()
+	orig := baseURL
+	baseURL = srv.URL
+	defer func() { baseURL = orig }()
+
+	c := NewClient()
+	c.CacheDir = t.TempDir()
+	read := func(name string, f func(context.Context) (map[string]Player, error), want string) {
+		t.Helper()
+		got, err := f(t.Context())
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got["1"].LastName != want {
+			t.Errorf("%s = %q, want %q", name, got["1"].LastName, want)
+		}
+	}
+	read("cached read fills the entry", c.PlayersNFL, "Fetch1")
+	read("fresh read ignores the entry", c.PlayersNFLFresh, "Fetch2")
+	read("cached read still serves the first fetch", c.PlayersNFL, "Fetch1")
 }
 
 func TestUserByNameParsesResponse(t *testing.T) {

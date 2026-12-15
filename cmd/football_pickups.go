@@ -82,7 +82,7 @@ func runFootballPickups(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	players, err := sc.PlayersNFL(ctx)
+	players, err := loadPickupPlayers(ctx, sc)
 	if err != nil {
 		return fmt.Errorf("sleeper players: %w", err)
 	}
@@ -181,6 +181,32 @@ func pickupRunError(leagues int, failed []string, sendFailed int, persistErr err
 		return nil
 	}
 	return fmt.Errorf("football-pickups: %s", strings.Join(causes, "; "))
+}
+
+// pickupPlayerSource is the two ways to read the player dump;
+// *sleeper.Client satisfies it.
+type pickupPlayerSource interface {
+	PlayersNFLFresh(ctx context.Context) (map[string]sleeper.Player, error)
+	PlayersNFL(ctx context.Context) (map[string]sleeper.Player, error)
+}
+
+// loadPickupPlayers reads the dump this run captures, fresh from Sleeper. The
+// shared cache holds a copy for 24 hours and football-offers refreshes it on
+// its own hourly clock, so a capture built from it usually carried depth
+// charts about a day old, and a role change reached the digest up to a day
+// late (rosterbot-t6xk).
+//
+// A failed fresh read falls back to that copy with a warning. The fetch is now
+// a daily certainty rather than a cache miss, so failing the run on it would
+// trade a day's latency for a lost archive day, and the archive has no
+// backfill.
+func loadPickupPlayers(ctx context.Context, src pickupPlayerSource) (map[string]sleeper.Player, error) {
+	players, err := src.PlayersNFLFresh(ctx)
+	if err == nil {
+		return players, nil
+	}
+	warn("football-pickups: fresh player dump: %v (using the shared copy, up to 24h old)", err)
+	return src.PlayersNFL(ctx)
 }
 
 // archiveWriterFunc yields the Daily Archive writer. It is a function rather

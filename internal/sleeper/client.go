@@ -195,6 +195,15 @@ func (c *Client) PlayersNFL(ctx context.Context) (map[string]Player, error) {
 	})
 }
 
+// PlayersNFLFresh fetches the player dump from Sleeper, bypassing the cache in
+// both directions. It is for the one caller that needs today's depth charts
+// (football-pickups, once a day); everyone else wants PlayersNFL. It does not
+// write the shared entry: that copy's 24-hour lifetime belongs to the jobs
+// that read it, and a write here would move their refresh time.
+func (c *Client) PlayersNFLFresh(ctx context.Context) (map[string]Player, error) {
+	return c.fetchPlayersNFL(ctx)
+}
+
 func (c *Client) fetchPlayersNFL(ctx context.Context) (map[string]Player, error) {
 	var players map[string]Player
 	if err := c.get(ctx, "/players/nfl", &players); err != nil {

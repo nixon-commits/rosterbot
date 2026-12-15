@@ -50,6 +50,21 @@ func TestRunFootballPickups_AsksStartFromBaselineBeforeDetecting(t *testing.T) {
 	}
 }
 
+// A direct sc.PlayersNFL here is the shared 24-hour copy, which makes every
+// role change up to a day late and fails nothing (rosterbot-t6xk).
+func TestRunFootballPickups_ReadsTheDumpThroughLoadPickupPlayers(t *testing.T) {
+	fn := parseCmdFunc(t, "football_pickups.go", "runFootballPickups")
+	if identCallPos(fn, "loadPickupPlayers") == token.NoPos {
+		t.Error("runFootballPickups never calls loadPickupPlayers")
+	}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "PlayersNFL" {
+			t.Error("runFootballPickups reads the shared 24-hour dump directly")
+		}
+		return true
+	})
+}
+
 // identCallPos is the position of the first direct call to name in fn.
 func identCallPos(fn *ast.FuncDecl, name string) token.Pos {
 	pos := token.NoPos

@@ -815,3 +815,47 @@ func TestCountUnrostered_CountsOnlyTheLeaguesOwnPositions(t *testing.T) {
 		t.Errorf("QB/K/DB league = %d, want 3", got)
 	}
 }
+
+// fakeDump serves a distinguishable dump per method.
+type fakeDump struct {
+	freshErr, cachedErr error
+	cachedCalls         int
+}
+
+func (f *fakeDump) PlayersNFLFresh(context.Context) (map[string]sleeper.Player, error) {
+	return map[string]sleeper.Player{"fresh": {}}, f.freshErr
+}
+
+func (f *fakeDump) PlayersNFL(context.Context) (map[string]sleeper.Player, error) {
+	f.cachedCalls++
+	return map[string]sleeper.Player{"cached": {}}, f.cachedErr
+}
+
+// The capture reads today's depth charts, not the dump football-offers cached
+// up to 24 hours ago (rosterbot-t6xk). A failed fresh read falls back to that
+// copy: a day late is better than a lost NoBackfill archive day.
+func TestLoadPickupPlayers(t *testing.T) {
+	down := errors.New("sleeper down")
+	for _, c := range []struct {
+		name        string
+		src         fakeDump
+		want        string // the dump served; "" means an error
+		cachedCalls int
+	}{
+		{"fresh dump", fakeDump{}, "fresh", 0},
+		{"fresh fails, cached copy serves", fakeDump{freshErr: down}, "cached", 1},
+		{"both fail", fakeDump{freshErr: down, cachedErr: down}, "", 1},
+	} {
+		got, err := loadPickupPlayers(context.Background(), &c.src)
+		if c.want == "" {
+			if !errors.Is(err, down) {
+				t.Errorf("%s: err = %v, want the failure", c.name, err)
+			}
+		} else if _, ok := got[c.want]; err != nil || !ok {
+			t.Errorf("%s: got %v err=%v, want the %s dump", c.name, got, err, c.want)
+		}
+		if c.src.cachedCalls != c.cachedCalls {
+			t.Errorf("%s: cached reads = %d, want %d", c.name, c.src.cachedCalls, c.cachedCalls)
+		}
+	}
+}
