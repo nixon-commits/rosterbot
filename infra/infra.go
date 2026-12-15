@@ -71,6 +71,7 @@ func NewInfraStack(scope constructs.Construct, id string, props *InfraStackProps
 	// Durable state bucket (cache/, session/, claims/ prefixes synced by the entrypoint).
 	stateBucket := awss3.NewBucket(stack, jsii.String("StateBucket"), &awss3.BucketProps{
 		Versioned:     jsii.Bool(true),
+		EnforceSSL:    jsii.Bool(true),
 		RemovalPolicy: awscdk.RemovalPolicy_RETAIN,
 		LifecycleRules: &[]*awss3.LifecycleRule{{
 			// cache/ is TTL-driven and safe to trim: every overwrite of a
@@ -102,6 +103,15 @@ func NewInfraStack(scope constructs.Construct, id string, props *InfraStackProps
 			// must match layout.OpsAlertMarkers.S3Prefix (infra/ is its own module
 			// and cannot import the table)
 			Prefix:     jsii.String("opsalert/"),
+			Expiration: awscdk.Duration_Days(jsii.Number(30)),
+		}, {
+			// Athena writes the result of every query here, and the same query
+			// makes it again. runledger/ deliberately has NO rule, although the
+			// infra review proposed one (rosterbot-a4vn): audits and season
+			// reviews read it, and at about 2 MB an expiry would delete history
+			// and save nothing. The operator decided both on 2026-12-15.
+			Id:         jsii.String("ExpireAthenaResults"),
+			Prefix:     jsii.String("athena-results/"),
 			Expiration: awscdk.Duration_Days(jsii.Number(30)),
 		}, {
 			// Bucket-wide noncurrent-version expiry. The cache/ rule above was
@@ -137,6 +147,7 @@ func NewInfraStack(scope constructs.Construct, id string, props *InfraStackProps
 
 	// Static recap site bucket (private; served via CloudFront in Phase 5).
 	siteBucket := awss3.NewBucket(stack, jsii.String("SiteBucket"), &awss3.BucketProps{
+		EnforceSSL:        jsii.Bool(true),
 		RemovalPolicy:     awscdk.RemovalPolicy_DESTROY,
 		AutoDeleteObjects: jsii.Bool(true),
 	})
@@ -154,6 +165,7 @@ func NewInfraStack(scope constructs.Construct, id string, props *InfraStackProps
 	// prefix is the same slow storage leak the cache/ rule above exists to stop.
 	recapLogBucket := awss3.NewBucket(stack, jsii.String("RecapLogBucket"), &awss3.BucketProps{
 		ObjectOwnership:   awss3.ObjectOwnership_OBJECT_WRITER,
+		EnforceSSL:        jsii.Bool(true),
 		RemovalPolicy:     awscdk.RemovalPolicy_DESTROY,
 		AutoDeleteObjects: jsii.Bool(true),
 		LifecycleRules: &[]*awss3.LifecycleRule{{
@@ -164,6 +176,7 @@ func NewInfraStack(scope constructs.Construct, id string, props *InfraStackProps
 
 	// Dashboard bucket (static web UI; private, served via its own CDN below).
 	dashboardBucket := awss3.NewBucket(stack, jsii.String("DashboardBucket"), &awss3.BucketProps{
+		EnforceSSL:        jsii.Bool(true),
 		RemovalPolicy:     awscdk.RemovalPolicy_DESTROY,
 		AutoDeleteObjects: jsii.Bool(true),
 	})
@@ -213,7 +226,10 @@ func NewInfraStack(scope constructs.Construct, id string, props *InfraStackProps
 		PointInTimeRecoverySpecification: &awsdynamodb.PointInTimeRecoverySpecification{
 			PointInTimeRecoveryEnabled: jsii.Bool(true),
 		},
-		RemovalPolicy: awscdk.RemovalPolicy_RETAIN,
+		// RETAIN stops the stack from deleting the table. This stops everyone
+		// else: DeleteTable fails until a person turns the setting off.
+		DeletionProtection: jsii.Bool(true),
+		RemovalPolicy:      awscdk.RemovalPolicy_RETAIN,
 	})
 
 	// The CMK that wraps each tenant's Fantrax credentials. Its purpose is the
@@ -755,8 +771,9 @@ func NewInfraStack(scope constructs.Construct, id string, props *InfraStackProps
 		passRoles = append(passRoles, taskDef.ExecutionRole().RoleArn())
 	}
 	apiFn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
-		Actions:   jsii.Strings("iam:PassRole"),
-		Resources: &passRoles,
+		Actions:    jsii.Strings("iam:PassRole"),
+		Resources:  &passRoles,
+		Conditions: passToECSTasksOnly(),
 	}))
 	// AuthType NONE: the function enforces the Bearer token itself (IAM signing
 	// is impractical for a thin iOS client).
@@ -1244,6 +1261,7 @@ func NewInfraStack(scope constructs.Construct, id string, props *InfraStackProps
 		// build, so expiry can only ever collect a cache no build has touched
 		// in a month — which is a cache worth losing.
 		buildCache := awss3.NewBucket(stack, jsii.String("BuildCache"), &awss3.BucketProps{
+			EnforceSSL:        jsii.Bool(true),
 			RemovalPolicy:     awscdk.RemovalPolicy_DESTROY,
 			AutoDeleteObjects: jsii.Bool(true),
 			LifecycleRules: &[]*awss3.LifecycleRule{{
@@ -1267,6 +1285,19 @@ func NewInfraStack(scope constructs.Construct, id string, props *InfraStackProps
 				},
 			}),
 			Cache: awscodebuild.Cache_Bucket(buildCache, &awscodebuild.BucketCacheOptions{}),
+			// Named, because a project that names no group gets one from
+			// CodeBuild that never expires. One year keeps the build timings
+			// that the comments in this file compare across months. RETAIN,
+			// because a deploy without `-c enableBuild=true` deletes this
+			// project, and the logs are then the record of what CI did.
+			Logging: &awscodebuild.LoggingOptions{
+				CloudWatch: &awscodebuild.CloudWatchLoggingOptions{
+					LogGroup: awslogs.NewLogGroup(stack, jsii.String("BuildLogs"), &awslogs.LogGroupProps{
+						Retention:     awslogs.RetentionDays_ONE_YEAR,
+						RemovalPolicy: awscdk.RemovalPolicy_RETAIN,
+					}),
+				},
+			},
 			Environment: &awscodebuild.BuildEnvironment{
 				// ARM build host so the image matches the Graviton task definition.
 				//
@@ -1814,8 +1845,9 @@ func NewInfraStack(scope constructs.Construct, id string, props *InfraStackProps
 		dispatchPassRoles = append(dispatchPassRoles, taskDef.ExecutionRole().RoleArn())
 	}
 	dispatchFn.AddToRolePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
-		Actions:   jsii.Strings("iam:PassRole"),
-		Resources: &dispatchPassRoles,
+		Actions:    jsii.Strings("iam:PassRole"),
+		Resources:  &dispatchPassRoles,
+		Conditions: passToECSTasksOnly(),
 	}))
 	// The active tenant roster (rosterbot-crq.4): the dispatcher publishes the
 	// list it has just read in order to do its work, and the notifier reads it
@@ -2008,6 +2040,16 @@ func NewInfraStack(scope constructs.Construct, id string, props *InfraStackProps
 	}
 
 	return stack
+}
+
+// passToECSTasksOnly limits an iam:PassRole statement to the one service these
+// roles are for. Without it, a caller that can pass the task role can hand it to
+// any service that accepts a role. It is the condition CDK's own GrantRun
+// writes for the Build project, which makes the same RunTask call.
+func passToECSTasksOnly() *map[string]interface{} {
+	return &map[string]interface{}{
+		"StringLike": map[string]interface{}{"iam:PassedToService": "ecs-tasks.amazonaws.com"},
+	}
 }
 
 // jobTaskDef picks a job's own task definition when it has one, else the
