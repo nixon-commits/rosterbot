@@ -617,6 +617,10 @@ func TestFilterRolesByPosition(t *testing.T) {
 	if len(got) != 2 || got[0].PlayerID != "qb" || got[1].PlayerID != "te" {
 		t.Errorf("got %+v, want qb and te in order", got)
 	}
+	defenders := []dynasty.RoleChange{{PlayerID: "cb", Position: "CB", FantasyPositions: []string{"DB"}}, {PlayerID: "de", Position: "DE", FantasyPositions: []string{"DL"}}}
+	if got := filterRolesByPosition(defenders, map[string]bool{"DB": true}); len(got) != 1 || got[0].PlayerID != "cb" {
+		t.Errorf("a league with a DB slot keeps the cornerback only: %+v", got)
+	}
 	if got := filterRolesByPosition(roles, nil); len(got) != 0 {
 		t.Errorf("no rosterable positions must keep nothing: %+v", got)
 	}
@@ -721,5 +725,22 @@ func TestPollPickups_EmptyRosterLeagueIsSkippedAndSaid(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Startup") || !strings.Contains(out.String(), "skipped") {
 		t.Errorf("the skip must be said, naming the league; got %q", out.String())
+	}
+}
+
+// The capture is the union of every league's positions, so a count over all of
+// it reports another league's kickers as this league's free agents.
+func TestCountUnrostered_CountsOnlyTheLeaguesOwnPositions(t *testing.T) {
+	snap := dynasty.PlayerSnapshot{Players: map[string]dynasty.SnapPlayer{
+		"qb1": {ID: "qb1", Position: "QB"}, "qb2": {ID: "qb2", Position: "QB"},
+		"k1": {ID: "k1", Position: "K"},
+		"cb": {ID: "cb", Position: "CB", FantasyPositions: []string{"DB"}},
+	}}
+	rostered := map[string]bool{"qb1": true}
+	if got := countUnrostered(snap, rostered, map[string]bool{"QB": true}); got != 1 {
+		t.Errorf("QB-only league = %d, want 1", got)
+	}
+	if got := countUnrostered(snap, rostered, map[string]bool{"QB": true, "K": true, "DB": true}); got != 3 {
+		t.Errorf("QB/K/DB league = %d, want 3", got)
 	}
 }

@@ -166,6 +166,25 @@ func TestDetectRoleChanges_SkipsAPositionThePriorCaptureDidNotCover(t *testing.T
 	}
 }
 
+// The first diff after the capture began to match fantasy positions reads a
+// baseline that matched on position alone. A fullback (position FB, fantasy
+// position RB) is absent from it although it held running backs; that absence
+// is the old filter's, not news.
+func TestDetectRoleChanges_OldBaselineDidNotCoverAFantasyPositionMatch(t *testing.T) {
+	back := SnapPlayer{ID: "back", Name: "Some Back", Team: "SEA", Position: "RB", DepthChartOrder: 2}
+	cur := snapOf(t1, back, SnapPlayer{ID: "fb", Name: "Full Back", Team: "SEA", Position: "FB", FantasyPositions: []string{"RB"}, DepthChartOrder: 1})
+
+	if got := DetectRoleChanges(snapOf(t0, back), cur, nil, nil, "sf_dynasty"); len(got) != 0 {
+		t.Errorf("a baseline with no recorded set matched on position alone: %+v", got)
+	}
+	recorded := snapOf(t0, back)
+	recorded.Positions = []string{"RB"}
+	got := DetectRoleChanges(recorded, cur, nil, nil, "sf_dynasty")
+	if len(got) != 1 || len(got[0].FantasyPositions) != 1 || got[0].FantasyPositions[0] != "RB" {
+		t.Errorf("a recorded set covers him, and the change carries his fantasy positions: %+v", got)
+	}
+}
+
 func dropTxn(id, kind string, created time.Time, drops map[string]int) sleeper.Transaction {
 	return sleeper.Transaction{TransactionID: id, Type: kind, Status: "complete", Created: created.UnixMilli(), Drops: drops, RosterIDs: []int{7}}
 }

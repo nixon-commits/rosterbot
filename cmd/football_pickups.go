@@ -139,7 +139,7 @@ func runFootballPickups(cmd *cobra.Command, args []string) error {
 			})
 			res.Roles, res.Drops, res.Chops = det.roles, det.drops, det.chops
 			printPickupCoverage(os.Stdout, lc.League.Name, prev.CapturedAt, prev.HasDepthData, cur.HasDepthData,
-				len(cur.Players), len(cur.Players)-countRostered(cur, in.rostered), res)
+				len(cur.Players), countUnrostered(cur, in.rostered, dynasty.RosterablePositions([]sleeper.League{lc.League})), res)
 			return res
 		}, os.Stdout)
 
@@ -425,17 +425,21 @@ func detectLeaguePickups(prev, cur dynasty.PlayerSnapshot, lc leagueContext, in 
 func filterRolesByPosition(roles []dynasty.RoleChange, positions map[string]bool) []dynasty.RoleChange {
 	var out []dynasty.RoleChange
 	for _, r := range roles {
-		if positions[r.Position] {
+		if r.EligibleAt(positions) {
 			out = append(out, r)
 		}
 	}
 	return out
 }
 
-func countRostered(snap dynasty.PlayerSnapshot, rostered map[string]bool) int {
+// countUnrostered counts the captured players at a position the league can
+// roster who are on none of its rosters. positions is the league's OWN set:
+// the capture is the union of every league's, so counting all of it would
+// report another league's kickers as this league's free agents.
+func countUnrostered(snap dynasty.PlayerSnapshot, rostered, positions map[string]bool) int {
 	n := 0
-	for id := range snap.Players {
-		if rostered[id] {
+	for id, p := range snap.Players {
+		if !rostered[id] && p.EligibleAt(positions) {
 			n++
 		}
 	}
@@ -484,6 +488,8 @@ func pollPickups(ctx context.Context, leagues []leagueContext, load pickupLoader
 
 // printPickupCoverage is the unconditional per-league line, zero case
 // included: without it a quiet league and a blind diff look identical.
+// players is the whole capture (every league's positions); unrostered is over
+// this league's own (countUnrostered).
 //
 // depth=<prev>/<cur> is what separates "no role changes" from "the role
 // detector did not run": DetectRoleChanges is silent when either capture

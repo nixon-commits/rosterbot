@@ -14,6 +14,9 @@ import (
 // the value feed lags the news; the depth chart carries it.
 type RoleChange struct {
 	PlayerID, Name, Team, Position, DepthChartPosition string
+	// FantasyPositions is SnapPlayer.FantasyPositions: empty when it would
+	// only repeat Position.
+	FantasyPositions []string
 	// PrevOrder is the prior capture's order (0 = unlisted); PrevTeam is the
 	// prior club when it differs (a new starting job on a new club counts).
 	PrevOrder int
@@ -90,7 +93,7 @@ func DetectRoleChanges(prev, cur PlayerSnapshot, rostered map[string]bool, bundl
 		if !had && !prev.covers(p) {
 			continue // prev did not look at this position
 		}
-		rc := RoleChange{PlayerID: id, Name: p.Name, Team: p.Team, Position: p.Position, DepthChartPosition: p.DepthChartPosition}
+		rc := RoleChange{PlayerID: id, Name: p.Name, Team: p.Team, Position: p.Position, FantasyPositions: p.FantasyPositions, DepthChartPosition: p.DepthChartPosition}
 		if had {
 			rc.PrevOrder = before.DepthChartOrder
 			if before.Team != p.Team {
