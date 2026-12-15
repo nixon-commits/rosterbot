@@ -165,6 +165,14 @@ func runOptimize(cmd *cobra.Command, args []string) error {
 	// Soft-fail, deliberately after Run and outside its error path: applying
 	// the lineup is this command's job and a trades hiccup must not fail a run
 	// that already wrote the lineup. Same rule as cmd/grade.go's lineup gaps.
+	//
+	// Not for another league: design decision D7 gives it lineups, roster
+	// values and pickups only, and no job writes the trade values table that
+	// this snapshot needs.
+	if league := statestore.League(); league != "" {
+		fmt.Printf("trades: not captured for league %s (original league only)\n", league)
+		return nil
+	}
 	if err := captureTradeOffers(cmd.Context(), ft, cfg, time.Now()); err != nil {
 		warn("optimize: pending trade offers not captured: %v", err)
 	}

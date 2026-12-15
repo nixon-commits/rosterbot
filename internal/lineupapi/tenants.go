@@ -294,7 +294,7 @@ func (cfg Config) handleTenants(w http.ResponseWriter, r *http.Request) {
 		}
 		s := TenantSummary{
 			ID: u.ID, DisplayName: u.DisplayName, Email: u.Email,
-			Role: u.Role, Status: u.Status, AutoApply: u.AutoApply, TeamID: u.TeamID,
+			Role: u.Role, Status: u.Status, AutoApply: u.OriginalAutoApply(), TeamID: u.TeamID,
 		}
 		// Soft, like the connection read below: a credentials-store hiccup
 		// leaves the count nil ("unknown"), never zero — zero is a real value

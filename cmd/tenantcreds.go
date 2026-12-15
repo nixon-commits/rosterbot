@@ -34,6 +34,12 @@ func resolveTenantCredentials(ctx context.Context, cfg *config.Config) error {
 		return err
 	}
 	if mode == credsFromEnv {
+		// Without a user directory, nothing says which team the user has in
+		// another league. FANTRAX_TEAM_ID is a team of the original one.
+		if league := statestore.League(); league != "" {
+			return fmt.Errorf("ROSTERBOT_LEAGUE_ID selects league %s, and this run has no user "+
+				"directory (IDENTITY_TABLE) to read the team from", league)
+		}
 		return nil
 	}
 
@@ -78,8 +84,11 @@ type tenantDirectory interface {
 	GetUser(ctx context.Context, id lineupapi.UserID) (*lineupapi.User, bool, error)
 }
 
-// tenantRunConfig applies one tenant's credentials AND their consent gate to
-// the config, in that order.
+// tenantRunConfig applies one tenant's credentials, then their RUN TARGET: the
+// league, the team and the consent gate (lineupapi.ResolveRunTarget).
+//
+// The league is read from the environment here, like the tenant in syncPairs,
+// so a call site has nothing to get wrong.
 //
 // CONSENT TO BEING WRITTEN TO IS SEPARATE FROM CONNECTING (rosterbot-18wq).
 // A manager who connects has agreed to the bot READING their team. Letting it
@@ -92,6 +101,10 @@ type tenantDirectory interface {
 // answer would mean writing to somebody's roster on the strength of a
 // DynamoDB hiccup, and the safe direction is obvious
 // (TestTenantRunConfig_LowersAutoApplyToTheTenantsConsent).
+//
+// A read failure STOPS a run for another league, because only the profile says
+// which team is the user's there. It clears the credentials first, for the
+// reason applyTenantCredentials gives.
 func tenantRunConfig(ctx context.Context, cfg *config.Config, uid lineupapi.UserID,
 	dir tenantDirectory, opener lineupapi.Opener) error {
 
@@ -102,11 +115,23 @@ func tenantRunConfig(ctx context.Context, cfg *config.Config, uid lineupapi.User
 	cfg.AutoApply = false
 	cfg.HitterProjection, cfg.PitcherProjection = "", ""
 	u, ok, err := dir.GetUser(ctx, uid)
+	if err != nil || !ok {
+		u = nil
+	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "tenant %s: could not read the auto-apply preference (%v); "+
-			"proposing only\n", uid, err)
-	} else if ok {
-		cfg.AutoApply = u.AutoApply
+		fmt.Fprintf(os.Stderr, "tenant %s: read the profile: %v\n", uid, err)
+	}
+	target, terr := lineupapi.ResolveRunTarget(u, cfg.TeamID, cfg.LeagueID, statestore.League())
+	if terr != nil {
+		cfg.Username, cfg.Password, cfg.TeamID = "", "", ""
+		setFantraxEnv("", "", "")
+		return fmt.Errorf("tenant %s: %w", uid, terr)
+	}
+	if target.Note != "" {
+		fmt.Fprintf(os.Stderr, "tenant %s: %s; proposing only\n", uid, target.Note)
+	}
+	cfg.LeagueID, cfg.TeamID, cfg.AutoApply = target.LeagueID, target.TeamID, target.AutoApply
+	if u != nil {
 		// The projection choices ride the same read. On the error path above
 		// they stay empty, which downstream resolves to the deployment default
 		// — the safe direction for a preference that is decoration, not
@@ -201,8 +226,9 @@ func applyTenantCredentials(ctx context.Context, cfg *config.Config, uid lineupa
 
 	cfg.Username, cfg.Password = creds.Username, creds.Password
 	// The team comes from the grant, which took it from the record the connect
-	// task PROVED against Fantrax's own MyTeamIDs. LeagueID is deliberately not
-	// touched: the league is deployment-wide, and this pilot is scoped to one.
+	// task PROVED against Fantrax's own MyTeamIDs. It is the team in the
+	// original league, so LeagueID is not touched here. tenantRunConfig changes
+	// both when the run is for another league.
 	cfg.TeamID = grant.TeamID
 
 	// Installed LAST, once every refusal is behind us, so the window in which

@@ -30,6 +30,10 @@ type Store interface {
 	List(prefix string) ([]string, error)
 }
 
+// otherLeague starts the key of another league. It must match
+// layout.LeagueSegment; TestOtherLeagueMatchesTheLayout checks that.
+const otherLeague = "league="
+
 // Marshal serializes rows as newline-delimited JSON (one row per line).
 func Marshal[T any](rows []T) ([]byte, error) {
 	var buf bytes.Buffer
@@ -78,6 +82,10 @@ func Write[T any](s Store, key string, rows []T) error {
 // Analysis Store's legacy dt=X/ partitions and its current dt=X/system=Y/ ones
 // are both found without a second pass.
 //
+// A key that starts with a league= segment belongs to another Fantrax league
+// and is skipped (layout.Artifact.PerLeague). A store of that league is rooted
+// below the segment, so its own keys never start with it.
+//
 // decorate, when non-nil, is called per partition with that partition's key and
 // rows, so a store can stamp fields the key carries but the body does not.
 func ReadAll[T any](s Store, prefix, filename string, decorate func(key string, rows []T)) ([]T, error) {
@@ -88,7 +96,7 @@ func ReadAll[T any](s Store, prefix, filename string, decorate func(key string, 
 
 	matched := keys[:0:0]
 	for _, k := range keys {
-		if strings.HasSuffix(k, filename) {
+		if strings.HasSuffix(k, filename) && !strings.HasPrefix(k, otherLeague) {
 			matched = append(matched, k)
 		}
 	}

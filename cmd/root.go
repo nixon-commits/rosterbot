@@ -94,6 +94,9 @@ func initApp(dates []time.Time) (*config.Config, *fantrax.Client, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("config: %w", err)
 	}
+	if err := checkRunLeague(activeCommand); err != nil {
+		return nil, nil, err
+	}
 	// BEFORE resolveTenantCredentials, not after (rosterbot-3has). This used
 	// to run after the tenant credentials step, on no particular reasoning
 	// about ordering between the two — but resolveTenantCredentials reaches
@@ -135,6 +138,25 @@ func initApp(dates []time.Time) (*config.Config, *fantrax.Client, error) {
 		return nil, nil, err
 	}
 	return cfg, ft, nil
+}
+
+// checkRunLeague refuses a run for another Fantrax league (ROSTERBOT_LEAGUE_ID)
+// unless the command is optimize. The other commands write reports about the
+// complete league, and design decision D7 keeps those on the original league. A
+// nil command is refused too, because nothing then says what would run.
+//
+// Each command that calls initApp gets this check from it. projection-site does
+// not call initApp and reads stores of one league, so it calls this directly.
+func checkRunLeague(cmd *cobra.Command) error {
+	league := statestore.League()
+	if league == "" || (cmd != nil && cmd.Name() == "optimize") {
+		return nil
+	}
+	name := "this command"
+	if cmd != nil {
+		name = cmd.Name()
+	}
+	return fmt.Errorf("%s acts on the original league only, and ROSTERBOT_LEAGUE_ID selects %s", name, league)
 }
 
 // initShared wires the sport-agnostic middle every command shares regardless

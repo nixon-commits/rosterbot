@@ -68,6 +68,23 @@ type Artifact struct {
 	// those upstreams by the tenant count for no benefit.
 	PerTenant bool
 
+	// PerLeague marks state about ONE Fantrax league (rosterbot-2d8z.1.2). For
+	// a league that is not the original one, those artifacts gain a league=<id>/
+	// segment directly after S3Prefix. The original league has no segment, so
+	// each of its keys is the same as before this field existed.
+	//
+	// The segment comes BEFORE user=<uid>/. Some stores read their complete
+	// prefix with a listing. Below the user segment, such a read of the
+	// original league would include every other league of that user.
+	//
+	// A league-wide artifact has no user segment, so there the other league is
+	// below the original prefix. ndjsonstore.ReadAll and the two Infra listers
+	// skip a key that starts with LeagueSegment for that reason.
+	//
+	// It is false for state about a run, a user or the deployment, and for the
+	// TTL Cache, whose Fantrax keys already carry the league id or the team id.
+	PerLeague bool
+
 	// RecoveryInput names the S3Prefix of the artifact a missing day has to be
 	// re-derived FROM, for artifacts whose gaps are only conditionally
 	// re-runnable. Empty means unconditional: either the job can simply be run
@@ -107,14 +124,14 @@ var (
 	// Analysis grades a day by joining that day's actuals against the projection
 	// snapshot the Shadow job captured for it, so a gap is re-runnable exactly
 	// when backtest/ still holds that day's capture — see RecoveryInput.
-	Analysis   = Artifact{Name: "Analysis Store", S3Prefix: "analysis/grades/", LocalDir: ".analysis", Durable: true, MaxAge: 2 * Day, Producer: "Grade", Partitioned: true, PerTenant: true, RecoveryInput: "backtest/"}
-	TeamValues = Artifact{Name: "Team Value Store", S3Prefix: "analysis/team-values/", LocalDir: ".teamvalue", Durable: true, MaxAge: 2 * Day, Producer: "TeamValues", Partitioned: true, NoBackfill: true}
+	Analysis   = Artifact{Name: "Analysis Store", S3Prefix: "analysis/grades/", LocalDir: ".analysis", Durable: true, MaxAge: 2 * Day, Producer: "Grade", Partitioned: true, PerTenant: true, RecoveryInput: "backtest/", PerLeague: true}
+	TeamValues = Artifact{Name: "Team Value Store", S3Prefix: "analysis/team-values/", LocalDir: ".teamvalue", Durable: true, MaxAge: 2 * Day, Producer: "TeamValues", Partitioned: true, NoBackfill: true, PerLeague: true}
 	// FootballValues is per-player grain (unlike TeamValues' per-team
 	// aggregate), so unlike the Team Value Store it is NOT NoBackfill: both
 	// the Sleeper roster snapshot and the StatsGuy bundle are re-fetchable,
 	// so a missed day is re-runnable rather than permanently lost.
 	FootballValues = Artifact{Name: "Dynasty Value Store", S3Prefix: "analysis/football-values/", LocalDir: ".footballvalue", Durable: true, MaxAge: 2 * Day, Producer: "FootballValues", Partitioned: true}
-	LineupGaps     = Artifact{Name: "Lineup Gap Store", S3Prefix: "analysis/lineup-gaps/", LocalDir: ".lineupgap", Durable: true, MaxAge: 2 * Day, Producer: "Grade", Partitioned: true, PerTenant: true}
+	LineupGaps     = Artifact{Name: "Lineup Gap Store", S3Prefix: "analysis/lineup-gaps/", LocalDir: ".lineupgap", Durable: true, MaxAge: 2 * Day, Producer: "Grade", Partitioned: true, PerTenant: true, PerLeague: true}
 	// The Daily Archive is NoBackfill for the same reason the Team Value Store
 	// is, one level upstream: it captures point-in-time reads of feeds that
 	// publish no history. HKB serves current rankings, FanGraphs serves the
@@ -130,12 +147,12 @@ var (
 	// on this page while making the archive silently wrong, which is strictly
 	// worse than the gap.
 	Archive      = Artifact{Name: "Daily Archive", S3Prefix: "archive/", LocalDir: ".archive", Durable: true, MaxAge: 2 * Day, Producer: "Archive", Partitioned: true, NoBackfill: true}
-	Backtest     = Artifact{Name: "Projection Snapshots", S3Prefix: "backtest/", LocalDir: ".backtest", Durable: true, MaxAge: 2 * Day, Producer: "Lineup", PerTenant: true}
+	Backtest     = Artifact{Name: "Projection Snapshots", S3Prefix: "backtest/", LocalDir: ".backtest", Durable: true, MaxAge: 2 * Day, Producer: "Lineup", PerTenant: true, PerLeague: true}
 	RunLedger    = Artifact{Name: "Run Ledger", S3Prefix: "runledger/", LocalDir: ".lineup/runs", Durable: true, MaxAge: 6 * time.Hour, Producer: "Lineup", PerTenant: true}
 	RunOutput    = Artifact{Name: "Run Output", S3Prefix: "runs/", LocalDir: ".lineup/outputs", Durable: true, MaxAge: 6 * time.Hour, Producer: "Lineup", PerTenant: true}
 	Notification = Artifact{Name: "Notifications", S3Prefix: "notifications/", LocalDir: ".lineup/notifications", Durable: true, MaxAge: 7 * Day, Producer: "", PerTenant: true}
-	Lineup       = Artifact{Name: "Published Lineup", S3Prefix: "lineup/", LocalDir: ".lineup", Durable: true, MaxAge: 6 * time.Hour, Producer: "Lineup", PerTenant: true}
-	Claims       = Artifact{Name: "Claims Ledger", S3Prefix: "claims/", LocalDir: ".waivers", Durable: true, MaxAge: 3 * Day, Producer: "Claims"}
+	Lineup       = Artifact{Name: "Published Lineup", S3Prefix: "lineup/", LocalDir: ".lineup", Durable: true, MaxAge: 6 * time.Hour, Producer: "Lineup", PerTenant: true, PerLeague: true}
+	Claims       = Artifact{Name: "Claims Ledger", S3Prefix: "claims/", LocalDir: ".waivers", Durable: true, MaxAge: 3 * Day, Producer: "Claims", PerLeague: true}
 
 	// The three Trades-tab artifacts. They are separate prefixes rather than
 	// one, because they have different producers and different cadences and a
@@ -145,8 +162,8 @@ var (
 	// Trades' 14h tolerance is not its 1h cadence: the Lineup schedule runs
 	// 14:00-03:00 UTC, so an 11h overnight quiet period is legitimate. This is
 	// the same reasoning as infra.go's hourlyGap (13h), plus slack.
-	Trades      = Artifact{Name: "Pending Offers", S3Prefix: "trades/", LocalDir: ".trades", Durable: true, MaxAge: 14 * time.Hour, Producer: "Lineup", PerTenant: true}
-	TradeValues = Artifact{Name: "Trade Values Table", S3Prefix: "tradevalues/", LocalDir: ".tradevalues", Durable: true, MaxAge: 26 * time.Hour, Producer: "TeamValues"}
+	Trades      = Artifact{Name: "Pending Offers", S3Prefix: "trades/", LocalDir: ".trades", Durable: true, MaxAge: 14 * time.Hour, Producer: "Lineup", PerTenant: true, PerLeague: true}
+	TradeValues = Artifact{Name: "Trade Values Table", S3Prefix: "tradevalues/", LocalDir: ".tradevalues", Durable: true, MaxAge: 26 * time.Hour, Producer: "TeamValues", PerLeague: true}
 	// AvailablePool backs the app's Pickups screen: every unowned player joined
 	// onto HKB value and 30-day momentum. Produced by TeamValues rather than a
 	// schedule of its own, because that job already fetches both inputs — the
@@ -155,18 +172,20 @@ var (
 	// 26h tolerance, as TradeValues beside it.
 	//
 	// NOT PerTenant, matching TradeValues: who is unowned is a property of the
-	// league, not of the manager asking. If this deployment ever spans more
-	// than one Fantrax league, both artifacts need a league segment together.
-	AvailablePool = Artifact{Name: "Available Player Pool", S3Prefix: "pool/", LocalDir: ".pool", Durable: true, MaxAge: 26 * time.Hour, Producer: "TeamValues"}
+	// league, not of the manager asking. Both are PerLeague for that reason.
+	//
+	// No job writes this artifact or RosterValues for another league yet.
+	// TeamValues reads the original league only.
+	AvailablePool = Artifact{Name: "Available Player Pool", S3Prefix: "pool/", LocalDir: ".pool", Durable: true, MaxAge: 26 * time.Hour, Producer: "TeamValues", PerLeague: true}
 	// RosterValues backs the app's My Team screen: every rostered player joined
 	// onto HKB value and 30-day momentum, ONE OBJECT PER TEAM keyed by Fantrax
 	// team id. Produced by TeamValues beside AvailablePool for the same reason
 	// and with the same 26h tolerance. NOT PerTenant, like its two siblings: a
 	// team's roster is a property of the league, and which team is YOURS is
 	// resolved at read time by GET /v1/roster/values.
-	RosterValues = Artifact{Name: "Roster Values", S3Prefix: "roster/", LocalDir: ".roster", Durable: true, MaxAge: 26 * time.Hour, Producer: "TeamValues"}
+	RosterValues = Artifact{Name: "Roster Values", S3Prefix: "roster/", LocalDir: ".roster", Durable: true, MaxAge: 26 * time.Hour, Producer: "TeamValues", PerLeague: true}
 
-	TradeOffers = Artifact{Name: "Trade Offer Log", S3Prefix: "analysis/trade-offers/", LocalDir: ".tradeoffers", Durable: true, MaxAge: 2 * Day, Producer: "Lineup", Partitioned: true, NoBackfill: true, PerTenant: true}
+	TradeOffers = Artifact{Name: "Trade Offer Log", S3Prefix: "analysis/trade-offers/", LocalDir: ".tradeoffers", Durable: true, MaxAge: 2 * Day, Producer: "Lineup", Partitioned: true, NoBackfill: true, PerTenant: true, PerLeague: true}
 
 	// Reports holds the three private dashboard artifacts — model.json,
 	// gap.json, views.json — that projection-site used to publish to the
@@ -182,7 +201,7 @@ var (
 	// daily schedule, so the newest object's age is an honest reading for the
 	// set. The residual cost is that one of the three soft-failing in
 	// projection-site while the others succeed does not move this row.
-	Reports = Artifact{Name: "Private Dashboard Reports", S3Prefix: "reports/", LocalDir: ".reports", Durable: true, MaxAge: 26 * time.Hour, Producer: "ProjectionReports", PerTenant: true}
+	Reports = Artifact{Name: "Private Dashboard Reports", S3Prefix: "reports/", LocalDir: ".reports", Durable: true, MaxAge: 26 * time.Hour, Producer: "ProjectionReports", PerTenant: true, PerLeague: true}
 
 	Session = Artifact{Name: "Fantrax Session", S3Prefix: "session/", LocalDir: ".fantrax-cache", Durable: true, MaxAge: 7 * Day, Producer: "", PerTenant: true}
 
@@ -277,7 +296,7 @@ var (
 	// reasoning as FootballTrades: no MaxAge and absent from All(), because a
 	// marker exists only when the condition fires. A healthy roster writes
 	// nothing all season, so an age check would read the normal case as stale.
-	ILStarts = Artifact{Name: "IL Start Markers", S3Prefix: "alerts/il-starts/", LocalDir: ".alerts/il-starts", Durable: true, Producer: "Lineup", PerTenant: true}
+	ILStarts = Artifact{Name: "IL Start Markers", S3Prefix: "alerts/il-starts/", LocalDir: ".alerts/il-starts", Durable: true, Producer: "Lineup", PerTenant: true, PerLeague: true}
 
 	// GSFloorAlerts holds one dedup marker per (season, weekly period) for the
 	// "this matchup week projects to finish under the league's GS minimum"
@@ -290,7 +309,7 @@ var (
 	// minimum is a per-team obligation graded against one team's own starts, so
 	// two tenants short in the same week are two separate problems and one
 	// marker each is the correct number — the same split ILStarts makes.
-	GSFloorAlerts = Artifact{Name: "GS Floor Markers", S3Prefix: "alerts/gs-floor/", LocalDir: ".alerts/gs-floor", Durable: true, Producer: "Lineup", PerTenant: true}
+	GSFloorAlerts = Artifact{Name: "GS Floor Markers", S3Prefix: "alerts/gs-floor/", LocalDir: ".alerts/gs-floor", Durable: true, Producer: "Lineup", PerTenant: true, PerLeague: true}
 
 	// LineupApplyAlerts holds one dedup marker per apply DATE for the "lineup
 	// apply failed" alert, with the failure text as the episode token
@@ -305,7 +324,7 @@ var (
 	//
 	// PerTenant like ILStarts and GSFloorAlerts: an apply failure is one
 	// tenant's roster refusing one tenant's moves.
-	LineupApplyAlerts = Artifact{Name: "Lineup Apply Markers", S3Prefix: "alerts/lineup-apply/", LocalDir: ".alerts/lineup-apply", Durable: true, Producer: "Lineup", PerTenant: true}
+	LineupApplyAlerts = Artifact{Name: "Lineup Apply Markers", S3Prefix: "alerts/lineup-apply/", LocalDir: ".alerts/lineup-apply", Durable: true, Producer: "Lineup", PerTenant: true, PerLeague: true}
 
 	// StaleCacheAlerts holds one dedup marker per cache key for the "serving a
 	// stale copy" alert, so a standing upstream outage reports itself once
@@ -373,18 +392,44 @@ func All() []Artifact {
 //
 // An empty tenant returns the original prefix unchanged. That is a real mode,
 // not a missing value: it is where every object sits before the cutover.
-func (a Artifact) PrefixFor(tenant string) string {
-	if !a.PerTenant || tenant == "" {
-		return a.S3Prefix
+//
+// It is the prefix of the ORIGINAL league. PrefixIn takes a league.
+func (a Artifact) PrefixFor(tenant string) string { return a.PrefixIn("", tenant) }
+
+// LeagueSegment starts the path segment of a league that is not the original
+// one. A reader that lists a prefix uses it to recognize such a key.
+const LeagueSegment = "league="
+
+// PrefixIn is PrefixFor for one league. An empty league is the original
+// league: it is the only spelling of it here, and it adds no segment. The
+// caller decides whether a league id is the original one, because this package
+// reads no configuration.
+func (a Artifact) PrefixIn(league, tenant string) string {
+	p := a.S3Prefix
+	if a.PerLeague && league != "" {
+		p += LeagueSegment + league + "/"
 	}
-	return a.S3Prefix + "user=" + tenant + "/"
+	if a.PerTenant && tenant != "" {
+		p += "user=" + tenant + "/"
+	}
+	return p
 }
 
 // LocalDirFor is the filesystem equivalent, kept in step so `serve` and a
 // deployed task disagree about nothing but the backend.
-func (a Artifact) LocalDirFor(tenant string) string {
-	if !a.PerTenant || tenant == "" || a.LocalDir == "" {
-		return a.LocalDir
+func (a Artifact) LocalDirFor(tenant string) string { return a.LocalDirIn("", tenant) }
+
+// LocalDirIn is the filesystem equivalent of PrefixIn.
+func (a Artifact) LocalDirIn(league, tenant string) string {
+	d := a.LocalDir
+	if d == "" {
+		return d
 	}
-	return a.LocalDir + "/user=" + tenant
+	if a.PerLeague && league != "" {
+		d += "/" + LeagueSegment + league
+	}
+	if a.PerTenant && tenant != "" {
+		d += "/user=" + tenant
+	}
+	return d
 }

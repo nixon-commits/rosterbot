@@ -166,3 +166,18 @@ func mustWrite(t *testing.T, s Store, key string, rows []row) {
 		t.Fatalf("write %s: %v", key, err)
 	}
 }
+
+// The Team Value Store has no user segment, so another league is below the
+// prefix of the original one. Its rows must not enter the original's read.
+func TestReadAllSkipsAnotherLeague(t *testing.T) {
+	s := NewMemStore()
+	mustWrite(t, s, "dt=2026-07-01/rows.ndjson", []row{{Name: "original"}})
+	mustWrite(t, s, "league=lg2/dt=2026-07-01/rows.ndjson", []row{{Name: "other"}})
+	got, err := ReadAll[row](s, "", "rows.ndjson", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name != "original" {
+		t.Errorf("rows = %+v, want the original league only", got)
+	}
+}

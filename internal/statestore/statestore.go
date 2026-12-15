@@ -113,14 +113,34 @@ func RecapLogBucket() string { return os.Getenv("RECAP_LOG_BUCKET") }
 // relocates the operator's existing state under their own segment.
 func Tenant() string { return os.Getenv("ROSTERBOT_USER_ID") }
 
+// League is the single os.Getenv("ROSTERBOT_LEAGUE_ID") read. It names the
+// league this run acts on, and it is empty for the original league, also when
+// the variable names that league. So the original league has one spelling, and
+// its keys never gain a segment.
+//
+// No schedule and no API route sets the variable (rosterbot-2d8z.1.2). The
+// value here is only a request: cmd's tenantRunConfig refuses a league that is
+// not in the user's stored memberships, before any store of that league opens.
+func League() string {
+	l := os.Getenv("ROSTERBOT_LEAGUE_ID")
+	if l == os.Getenv("FANTRAX_LEAGUE_ID") {
+		return ""
+	}
+	return l
+}
+
 // Selector resolves durable-state stores against one backend choice made once.
 type Selector struct {
 	bucket string
 	tenant string
+	// league is empty for the original league. See League.
+	league string
 }
 
 // FromEnv builds a Selector from STATE_BUCKET (the deployment's signal).
-func FromEnv() *Selector { return &Selector{bucket: Bucket(), tenant: Tenant()} }
+func FromEnv() *Selector {
+	return &Selector{bucket: Bucket(), tenant: Tenant(), league: League()}
+}
 
 // New builds a Selector for an explicit bucket ("" = local). Used by tests and
 // by any caller that already knows the bucket.
@@ -130,6 +150,11 @@ func New(bucket string) *Selector { return &Selector{bucket: bucket} }
 // which knows which tenant a task is running for, and by tests.
 func ForTenant(bucket, tenant string) *Selector {
 	return &Selector{bucket: bucket, tenant: tenant}
+}
+
+// ForLeague is ForTenant for one league. An empty league is the original one.
+func ForLeague(bucket, league, tenant string) *Selector {
+	return &Selector{bucket: bucket, tenant: tenant, league: league}
 }
 
 // pick is the sole S3-vs-local branch, and the sole place a tenant segment is
@@ -213,8 +238,9 @@ func strandedTenants(a artifact, tenant, dir string) []string {
 	return segs
 }
 
-// prefixFor inserts user=<tenant>/ directly after the artifact prefix, for
-// per-tenant artifacts only.
+// prefixFor inserts user=<tenant>/ after the artifact prefix, for per-tenant
+// artifacts only. For a league that is not the original one, league=<id>/ comes
+// before it (layout.Artifact.PerLeague).
 //
 // The segment is Hive-style for the same reason the Analysis Store's system=
 // is: internal/s3blob keys are relative to the prefix (joined on the way in,
@@ -227,13 +253,13 @@ func strandedTenants(a artifact, tenant, dir string) []string {
 // deliberately common ground, and partitioning them would multiply upstream
 // load by the tenant count while splitting data that describes the whole league.
 func (s *Selector) prefixFor(a artifact) string {
-	return a.lay.PrefixFor(s.tenant)
+	return a.lay.PrefixIn(s.league, s.tenant)
 }
 
 // dirFor is the local-filesystem equivalent, kept in step so `serve` and a
 // deployed task disagree about nothing but the backend.
 func (s *Selector) dirFor(a artifact) string {
-	return a.lay.LocalDirFor(s.tenant)
+	return a.lay.LocalDirIn(s.league, s.tenant)
 }
 
 // RunWriter is the write side of the run ledger, satisfied by both the S3 and

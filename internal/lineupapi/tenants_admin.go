@@ -227,7 +227,7 @@ func (cfg Config) handleSetTenantAutoApply(w http.ResponseWriter, r *http.Reques
 	}
 
 	u, err := cfg.mutateUser(r.Context(), id, func(u *User) error {
-		u.AutoApply = *body.AutoApply
+		u.SetOriginalAutoApply(*body.AutoApply)
 		return nil
 	})
 	if errors.Is(err, errNoSuchUser) {
@@ -238,7 +238,7 @@ func (cfg Config) handleSetTenantAutoApply(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadGateway, "could not update tenant")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": u.ID, "auto_apply": u.AutoApply})
+	writeJSON(w, http.StatusOK, map[string]any{"id": u.ID, "auto_apply": u.OriginalAutoApply()})
 }
 
 // handleDeleteTenant removes a tenant entirely — the removal park cannot be.

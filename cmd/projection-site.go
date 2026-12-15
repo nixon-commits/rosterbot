@@ -50,6 +50,9 @@ func init() {
 }
 
 func runProjectionSite(cmd *cobra.Command, args []string) error {
+	if err := checkRunLeague(cmd); err != nil {
+		return err
+	}
 	scope, err := parseProjectionScope(projSiteScope)
 	if err != nil {
 		return err

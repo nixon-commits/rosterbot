@@ -44,25 +44,32 @@ type Membership struct {
 	// check that is a field read cannot be got wrong by a third platform the
 	// way a repeated string comparison can.
 	//
-	// Of the Fantrax leagues, only the ORIGINAL one is writable for now. The
-	// run path reads one league and one team, so it cannot act on another
-	// league (rosterbot-2d8z.1.2). AllMemberships decides this value. The
-	// stored one is never read.
+	// Of the Fantrax leagues, only the ORIGINAL one is writable for now. A run
+	// for another league only proposes (ResolveRunTarget), and no job starts
+	// one (rosterbot-2d8z.3). AllMemberships decides this value. The stored
+	// one is never read.
 	Writable bool `json:"writable"`
 
 	// AutoApply is the user's consent for the bot to WRITE the lineup of this
 	// league. It is false until the user sets it. It has a meaning for Fantrax
 	// only, because no other platform is writable.
 	//
-	// Nothing reads it to authorize a run yet: the run path still reads
-	// User.AutoApply (cmd/tenantcreds.go). Until that path reads the
-	// membership, this field is stored and served, and it gates nothing.
-	//
-	// The stored value for the ORIGINAL team is not the user's consent.
-	// Connect stores false there, and AllMemberships shows User.AutoApply. The
-	// change that makes the run path read this field must first copy
-	// User.AutoApply into it (rosterbot-2d8z.1.2).
+	// Do not read it directly. For the original team, it is the user's consent
+	// only when ConsentRecorded is true. User.autoApplyIn reads both.
 	AutoApply bool `json:"auto_apply,omitempty"`
+
+	// ConsentRecorded says that AutoApply holds a decision of the user.
+	//
+	// It separates two meanings of a stored false for the ORIGINAL team: "the
+	// user said no", and "connect stored false and nobody copied the user's
+	// choice yet". Without it, User.AutoApply decides for that team.
+	//
+	// It is also what makes a deploy safe. Code from before this field loses it
+	// on each write, and writes User.AutoApply only. The next read then uses
+	// User.AutoApply, so a switch to off by that code is not lost.
+	//
+	// It is not on the wire: MembershipOut does not have it.
+	ConsentRecorded bool `json:"consent_recorded,omitempty"`
 
 	AddedAt time.Time `json:"added_at"`
 }
@@ -79,14 +86,13 @@ var ErrInvalidMembership = errors.New("lineupapi: invalid fantrax membership")
 // The original team is PROJECTED from TeamID, not read from a stored
 // membership. Callers get one uniform list, while the field that the connect
 // flow proves against Fantrax's own MyTeamIDs stays singular and untouched.
-// The projected entry takes the user's AutoApply, because that is the consent
-// the run path reads for that team today.
-//
 // If a stored Fantrax membership has the same team, the projection is left
 // out and the stored entry is the only one. Two entries for one team would
-// make a client show the league two times, with two auto-apply values. That
-// entry also takes the user's AutoApply, for the reason above: a stored false
-// would tell the user that the bot does not write to a team it writes to.
+// make a client show the league two times, with two auto-apply values.
+//
+// AutoApply is the value that the run path reads (autoApplyIn), for each entry.
+// A stored false that nobody decided would tell the user that the bot does not
+// write to a team it writes to.
 //
 // A tenant with no proven team yields no projected entry. An empty TeamID is
 // "not connected yet", and a membership claiming a league with no team in it
@@ -114,9 +120,7 @@ func (u *User) AllMemberships() []Membership {
 	for _, m := range u.Memberships {
 		if m.Platform == PlatformFantrax {
 			m.Writable = m.TeamID == u.TeamID
-			if m.Writable {
-				m.AutoApply = u.AutoApply
-			}
+			m.AutoApply = u.autoApplyIn(m)
 			out = append(out, m)
 		}
 	}
@@ -139,6 +143,51 @@ func (u *User) hasStoredFantraxTeam(teamID string) bool {
 	return false
 }
 
+// autoApplyIn is the consent for one stored Fantrax membership.
+//
+// For the original team with no recorded decision, it is User.AutoApply. That
+// is the migration of rosterbot-2d8z.1.2, done at each read. It needs no
+// script, and a scheduled run writes nothing to the profile. The copy is saved
+// by the next connect (UpsertFantraxMembership) or the next choice of the user
+// (SetOriginalAutoApply).
+func (u *User) autoApplyIn(m Membership) bool {
+	if m.TeamID == u.TeamID && !m.ConsentRecorded {
+		return u.AutoApply
+	}
+	return m.AutoApply
+}
+
+// OriginalAutoApply is the user's consent for the original team. The run path
+// and every route that shows the consent of a user read it here, so they
+// cannot show different values.
+//
+// With no stored membership for that team, User.AutoApply decides. That is
+// every user who did not connect since memberships were first stored.
+func (u *User) OriginalAutoApply() bool {
+	for _, m := range u.Memberships {
+		if u.TeamID != "" && m.Platform == PlatformFantrax && m.TeamID == u.TeamID {
+			return u.autoApplyIn(m)
+		}
+	}
+	return u.AutoApply
+}
+
+// SetOriginalAutoApply records the user's choice for the original team, in
+// memory. It is the one place that writes it. It changes no other league.
+//
+// It writes the membership and User.AutoApply. The second one is for a user
+// with no stored membership, and for code from before memberships: if the
+// deploy is reverted, that code reads the correct choice.
+func (u *User) SetOriginalAutoApply(on bool) {
+	u.AutoApply = on
+	for i, m := range u.Memberships {
+		if u.TeamID != "" && m.Platform == PlatformFantrax && m.TeamID == u.TeamID {
+			u.Memberships[i].AutoApply = on
+			u.Memberships[i].ConsentRecorded = true
+		}
+	}
+}
+
 // UpsertFantraxMembership records one Fantrax league on the profile, in
 // memory. It is the one place that decides what a second write for the same
 // league keeps, so the two stores cannot differ.
@@ -156,6 +205,10 @@ func (u *User) hasStoredFantraxTeam(teamID string) bool {
 //     one roster is not consent to write to another one.
 //
 // For a new league, AutoApply is the value in m. Callers pass false.
+//
+// The original team is the exception to the last two. With no recorded
+// decision it takes User.AutoApply, the same value that a read gives. So a
+// connect, or the new team after a year rollover, does not change the consent.
 func (u *User) UpsertFantraxMembership(m Membership) error {
 	if m.Platform != PlatformFantrax || m.LeagueID == "" || m.TeamID == "" {
 		return ErrInvalidMembership
@@ -165,15 +218,27 @@ func (u *User) UpsertFantraxMembership(m Membership) error {
 			continue
 		}
 		m.AddedAt = have.AddedAt
-		m.AutoApply = have.TeamID == m.TeamID && have.AutoApply
-		u.Memberships[i] = m
+		m.AutoApply, m.ConsentRecorded = false, false
+		if have.TeamID == m.TeamID {
+			m.AutoApply, m.ConsentRecorded = have.AutoApply, have.ConsentRecorded
+		}
+		u.Memberships[i] = u.withOriginalConsent(m)
 		return nil
 	}
 	if m.AddedAt.IsZero() {
 		m.AddedAt = time.Now().UTC()
 	}
-	u.Memberships = append(u.Memberships, m)
+	u.Memberships = append(u.Memberships, u.withOriginalConsent(m))
 	return nil
+}
+
+// withOriginalConsent saves the copy that autoApplyIn makes at a read. It
+// changes the original team only.
+func (u *User) withOriginalConsent(m Membership) Membership {
+	if m.TeamID == u.TeamID {
+		m.AutoApply, m.ConsentRecorded = u.autoApplyIn(m), true
+	}
+	return m
 }
 
 // DropFantraxTeam removes teamID from the profile, in memory: from TeamID, and
@@ -186,6 +251,9 @@ func (u *User) DropFantraxTeam(teamID string) bool {
 	}
 	changed := false
 	if u.TeamID == teamID {
+		// The membership that holds the choice is removed below. Keep the
+		// choice on the profile, because the renewed league takes it from there.
+		u.AutoApply = u.OriginalAutoApply()
 		u.TeamID = ""
 		changed = true
 	}

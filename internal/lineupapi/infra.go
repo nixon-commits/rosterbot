@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/nixon-commits/rosterbot/internal/analysis"
@@ -797,6 +798,10 @@ func (f *FileInfraStore) ListPrefix(ctx context.Context, prefix string) (PrefixL
 			return nil //nolint:nilerr // deliberate skip; marks the listing Truncated (rosterbot-xi3p)
 		}
 		rel = filepath.ToSlash(rel)
+		if d.IsDir() && strings.HasPrefix(rel, layout.LeagueSegment) {
+			// Another league. This page judges the original one.
+			return filepath.SkipDir
+		}
 		if d.IsDir() {
 			if m := dtDirRe.FindStringSubmatch(rel); m != nil {
 				parts[m[1]] = true
