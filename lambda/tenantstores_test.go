@@ -101,3 +101,48 @@ func TestTenantStores_EveryTenantViewFieldReadsItsOwnPrefix(t *testing.T) {
 		seen[ptr] = name
 	}
 }
+
+// The reader must use the keys that a run for that league writes. The prefixes
+// are literal here: layout on both sides would agree with itself.
+func TestTenantStores_ForLeague(t *testing.T) {
+	ts := newTenantStores("b", "op")
+	var got []string
+	ts.open = func(_ context.Context, _, prefix string) (lineupapi.ObjectStore, error) {
+		got = append(got, prefix)
+		return prefixStore(prefix), nil
+	}
+	v, err := ts.ForLeague(context.Background(), "u1", "lg2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := lineupapi.LeagueView{Lineups: prefixStore("lineup/league=lg2/user=u1/"),
+		AvailablePool: prefixStore("pool/league=lg2/"), RosterValues: prefixStore("roster/league=lg2/")}
+	if v != want {
+		t.Errorf("view = %+v, want %+v", v, want)
+	}
+	// A second read uses the same stores. Another user or league does not.
+	for _, c := range []struct {
+		uid    lineupapi.UserID
+		league string
+		lineup string
+		opened int
+	}{
+		{"u1", "lg2", "lineup/league=lg2/user=u1/", 3},
+		{"u2", "lg2", "lineup/league=lg2/user=u2/", 6},
+		{"u1", "lg3", "lineup/league=lg3/user=u1/", 9},
+		{"", "lg2", "lineup/league=lg2/user=op/", 12},
+	} {
+		v, err := ts.ForLeague(context.Background(), c.uid, c.league)
+		if err != nil || v.Lineups != prefixStore(c.lineup) || len(got) != c.opened {
+			t.Errorf("%q %s: lineups = %v, opened = %d, err = %v; want %s, %d",
+				c.uid, c.league, v.Lineups, len(got), err, c.lineup, c.opened)
+		}
+	}
+	if _, err := ts.ForLeague(context.Background(), "u1", ""); err == nil {
+		t.Error("an empty league gave stores; its prefix is the original league's")
+	}
+}
+
+type prefixStore string
+
+func (prefixStore) Get(context.Context, string) ([]byte, bool, error) { return nil, false, nil }

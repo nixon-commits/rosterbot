@@ -242,7 +242,8 @@ func main() {
 	// Without it every signed-in user read the operator's lineup, runs, trades,
 	// reports and notification feed — the read half of the fan-out, which
 	// crq.11 left undone while the write half shipped.
-	apiCfg.Tenants = newTenantStores(bucket, lineupapi.UserID(os.Getenv("ROSTERBOT_USER_ID")))
+	tenants := newTenantStores(bucket, lineupapi.UserID(os.Getenv("ROSTERBOT_USER_ID")))
+	apiCfg.Tenants, apiCfg.Leagues = tenants, tenants
 	// The same default tenant, for the one route that needs a PERSON rather
 	// than a store: GET /v1/roster/values resolves the bearer caller's team
 	// through this user record.
