@@ -303,8 +303,9 @@ aws ssm put-parameter --name /rosterbot/PUSHOVER_API_TOKEN --type SecureString -
 
 ## One-time setup (complete; keep for a rebuild)
 
-Every step here is done on the current account. Use this section only for a new account or after
-CodeBuild loses its GitHub connection.
+The current account has passed every step except step 0 of section B, which a public repository
+does not need. Use this section only for a new account, after CodeBuild loses its GitHub
+connection, or when the repository goes private.
 
 ### A. Clear the new-account block
 
@@ -321,8 +322,9 @@ Verify cleared by re-running any `aws ecs run-task` above (expect a task ARN, no
 
 ### B. Enable CodeBuild (GitHub → AWS)
 
-CodeBuild's GitHub webhook source needs a one-time source credential, and **the repository is
-private, so the credential must be able to read private repositories**: a classic PAT with `repo`
+CodeBuild's GitHub webhook source needs a one-time source credential. The repository is public as
+of 2026-12-15. **If it goes private, the credential must be able to read private repositories**: a
+classic PAT with `repo`
 (not only `public_repo`) plus `admin:repo_hook`, or a fine-grained PAT with this repository
 selected and Contents: read + Webhooks: read/write. `aws codebuild list-source-credentials` shows
 only the ARN and auth type, never the token or its scope, and a re-import reuses the ARN — so
@@ -332,7 +334,8 @@ phase after a change does.
 1. AWS console → CodeBuild → **Create project** (or Settings) → connect to GitHub via OAuth
    **once** (this stores the source credential account-wide), then cancel the wizard. *Or*
    import a GitHub PAT: `aws codebuild import-source-credentials --server-type GITHUB --auth-type PERSONAL_ACCESS_TOKEN --token <PAT>`.
-0. (Separate from, and far narrower than, the source credential.) Create the build-drift
+0. (Only for a private repository. Separate from, and far narrower than, the source credential.
+   On 2026-12-15 the parameter did not exist and the check read anonymously without error.) Create the build-drift
    check's read token — a fine-grained PAT with **this repository only** and **Contents: read** —
    and store it: `aws ssm put-parameter --name /rosterbot/GITHUB_READ_TOKEN --type SecureString --value <PAT> --region us-west-1`.
    Without it the check reads anonymously, which a private repository answers with 404, and
