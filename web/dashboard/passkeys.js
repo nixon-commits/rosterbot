@@ -62,22 +62,6 @@ async function fillPasskeysCard(c) {
   c.append(addButton(c));
 }
 
-// isLastPasskeyIn counts the rows the card is currently showing instead of
-// taking a total as an argument. A threaded-in count fails silently: drop that
-// argument in a later edit and it is `undefined`, the last-passkey branch is
-// permanently unreachable, the lockout warning never fires again, and nothing
-// anywhere goes red — one click from an account that cannot be recovered from
-// this browser.
-//
-// Unknown fails toward "this might be the last one": only a confirmed count of
-// two or more suppresses the warning, so a missing tbody, an emptied card or an
-// unexpected DOM shape over-warns. An extra confirmation costs a click; a
-// missing one costs the account.
-function isLastPasskeyIn(cardEl) {
-  const rows = cardEl ? cardEl.querySelectorAll("tbody tr").length : 0;
-  return !(rows > 1);
-}
-
 function passkeyRow(pk, cardEl) {
   const tr = el("tr");
 
@@ -112,18 +96,10 @@ function passkeyRow(pk, cardEl) {
 
   const revoke = el("button", "danger", "Revoke");
   revoke.addEventListener("click", async () => {
-    // Revoking the LAST passkey is not a bigger version of revoking one of
-    // five, it is a different outcome: permanent lockout, recoverable only by
-    // an admin minting a fresh enrollment link. One confirm string for both
-    // cases put that one click away with nothing naming it.
-    const isLast = isLastPasskeyIn(cardEl);
-    if (!window.confirm(isLast
-      ? "This is your LAST passkey.\n\nRevoking it signs you out and leaves " +
-        "no way to sign back in — this account has no password, so it can " +
-        "only be recovered by an admin issuing a new enrollment link, and if " +
-        "you are the only admin there is nobody else who can issue one.\n\n" +
-        "Revoke it anyway?"
-      : "Revoke this passkey? Its device can no longer sign in, and every " +
+    // The server refuses to revoke the last passkey (409) and says to add
+    // another one first. The alert below shows that message. This page does not
+    // count rows itself: a wrong count would block a revoke that is allowed.
+    if (!window.confirm("Revoke this passkey? Its device can no longer sign in, and every " +
         "signed-in session ends — including this one.")) return;
     try {
       await api.authRevokePasskey(pk.id);
@@ -140,11 +116,8 @@ function passkeyRow(pk, cardEl) {
     // Say so, then re-gate through boot() the way live.js does when its poll
     // hits a 401. stopLive() first for the same reason it does: the reload is
     // not instant and the 5s run poller must not fire into a dead session.
-    window.alert(isLast
-      ? "Passkey revoked. You are now signed out, and this account has no " +
-        "passkeys left — signing back in needs a new enrollment link."
-      : "Passkey revoked. Revoking ends every session, so you have been " +
-        "signed out and will need to sign in again.");
+    window.alert("Passkey revoked. Revoking ends every session, so you have been " +
+      "signed out and will need to sign in again.");
     try {
       // Same order as app.js's logout button: drop the now-dead cookie server
       // side before tearing down the poller, so the reloaded page doesn't spend

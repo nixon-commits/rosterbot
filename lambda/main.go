@@ -102,6 +102,7 @@ func buildStores(ctx context.Context, bucket string) (lineupapi.Config, error) {
 	cfg.Users = userStore
 	cfg.Enrollments = userStore
 	cfg.Connections = userStore
+	cfg.ConnectLaunches = userStore
 	cfg.PushDevices = userStore
 
 	// Sealer only — never an Opener. The IAM grants this function kms:Encrypt

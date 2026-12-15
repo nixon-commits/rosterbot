@@ -551,36 +551,59 @@ func (cfg Config) handleRevokePasskey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid passkey id")
 		return
 	}
-	// Scoped to the caller's own credentials by construction: the key is
-	// (their user id, this credential id), so revoking cannot reach across
-	// tenants even if a caller supplies someone else's credential id.
-	if err := cfg.Users.DeleteCredential(r.Context(), u.ID, targetID); err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not revoke passkey")
+	// THE LAST PASSKEY STAYS. The account has no password, so without a passkey
+	// its owner cannot sign in again, and the signup cleanup deletes an unproven
+	// account with no passkey after an hour (rosterbot-1h81). Somebody who lost
+	// the only device adds a passkey on another one first. Somebody who wants to
+	// leave uses DELETE /v1/me.
+	//
+	// An id that is not in the list is already revoked, which is a success.
+	creds, err := cfg.Users.Credentials(r.Context(), u.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "user store unavailable")
+		return
+	}
+	if len(creds) == 1 && CredentialKey(creds[0].ID) == CredentialKey(targetID) {
+		writeErr(w, http.StatusConflict,
+			"this is your last passkey; add another one before you revoke it")
 		return
 	}
 
-	// AND END THE SESSIONS IT MAY HAVE MINTED. Deleting the credential alone
-	// only stops NEW logins; every cookie that credential already produced
-	// stays valid, which is exactly the wrong half for the case this control
-	// exists to answer. Someone revoking a lost device is not worried about
-	// future logins — whoever holds the device already has a live session.
-	//
-	// TokenVersion was read on every authenticated route by three independent
-	// checks and written by nothing, anywhere: revocation was fully implemented
-	// except for the part that triggers it.
+	// END THE SESSIONS IT MAY HAVE MINTED. Deleting the credential alone only
+	// stops NEW logins; every cookie that credential already produced stays
+	// valid, which is exactly the wrong half for the case this control exists to
+	// answer. Someone revoking a lost device is not worried about future logins —
+	// whoever holds the device already has a live session.
 	//
 	// This logs the caller out too, and that is honest rather than unfortunate:
 	// a session cannot be attributed to the credential that minted it, so
 	// "revoke this passkey" can only truthfully mean "and end the sessions it
 	// may have created".
 	//
-	// A failure here is reported even though the credential is already gone. The
-	// alternative — 204 with the sessions still live — would tell a user their
-	// lost device was locked out when it was not.
+	// It comes BEFORE the delete because it also serialises. The write is
+	// conditional on the profile version that this request was authenticated
+	// with. Of two requests that each saw two passkeys and each remove one, the
+	// second fails here and removes nothing. With the delete first, both would
+	// succeed and leave none.
 	u.TokenVersion++
 	if err := cfg.Users.PutUser(r.Context(), u); err != nil {
+		if errors.Is(err, ErrUserConflict) {
+			writeErr(w, http.StatusConflict, "the account changed while this request was running; nothing was revoked, try again")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "could not revoke passkey")
+		return
+	}
+
+	// Scoped to the caller's own credentials by construction: the key is
+	// (their user id, this credential id), so revoking cannot reach across
+	// tenants even if a caller supplies someone else's credential id.
+	//
+	// A failure is reported, and the message says which half is done: the
+	// device can still sign in.
+	if err := cfg.Users.DeleteCredential(r.Context(), u.ID, targetID); err != nil {
 		writeErr(w, http.StatusInternalServerError,
-			"passkey removed, but existing sessions could not be ended; try again")
+			"all sessions were ended, but the passkey could not be revoked; sign in and try again")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -154,6 +154,11 @@ func (j *recordingJobs) Run(_ context.Context, caller UserID, command []string) 
 // actually resolves the way production does) plus the three doubles.
 func connectFixture(t *testing.T, teamID string) (http.Handler, *memConnections, *recordingJobs, *recordingSealer) {
 	t.Helper()
+	return connectFixtureWith(t, teamID, &memConnectLaunches{})
+}
+
+func connectFixtureWith(t *testing.T, teamID string, launches ConnectLaunchStore) (http.Handler, *memConnections, *recordingJobs, *recordingSealer) {
+	t.Helper()
 	users := NewFileUserStore(t.TempDir())
 	u := &User{ID: "alice", Email: "alice@example.test", Role: RoleMember, Status: UserActive, TeamID: teamID}
 	if err := users.CreateUser(context.Background(), u); err != nil {
@@ -163,12 +168,13 @@ func connectFixture(t *testing.T, teamID string) (http.Handler, *memConnections,
 	jobs := &recordingJobs{conns: conns}
 	sealer := &recordingSealer{}
 	h := Handler(Config{
-		Token:         testToken,
-		SessionSecret: testSecret,
-		Users:         users,
-		Connections:   conns,
-		Sealer:        sealer,
-		Jobs:          jobs,
+		Token:           testToken,
+		SessionSecret:   testSecret,
+		Users:           users,
+		Connections:     conns,
+		ConnectLaunches: launches,
+		Sealer:          sealer,
+		Jobs:            jobs,
 	})
 	return h, conns, jobs, sealer
 }

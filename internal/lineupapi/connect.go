@@ -3,6 +3,7 @@ package lineupapi
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
@@ -43,10 +44,9 @@ const connectInterruptedCooldown = time.Minute
 // changed password is never counted. A team choice spends from the same
 // budget: it launches the same login.
 //
-// KNOWN LIMIT: the count lives on the connection record, so deleting the
-// account (DELETE /v1/me) and signing up again starts a fresh budget. That
-// costs a new signup and a new passkey ceremony per five guesses and stays
-// inside the signup cap, but it is not a hard deployment-wide ceiling.
+// The count lives on the connection record, so deleting the account
+// (DELETE /v1/me) and signing up again starts a fresh budget. The limit that a
+// new account cannot reset is the deployment-wide one in connectlaunches.go.
 const (
 	connectBudgetAttempts = 5
 	connectBudgetWindow   = 24 * time.Hour
@@ -213,10 +213,13 @@ func (cfg Config) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if connectBudgetRefusal(w, userTeam, used, windowStart, now) {
 		return
 	}
+	if userTeam == "" && cfg.connectCeilingRefusal(w, r, now) {
+		return
+	}
 
-	// Written BEFORE the task is launched. If the launch fails the record shows
-	// pending with no run, which is recoverable by retrying; the reverse order
-	// could leave a task looking for credentials that were never stored.
+	// Written BEFORE the task is launched: the reverse order could leave a task
+	// looking for credentials that were never stored. If the launch then fails,
+	// undoPendingConnection takes the record back.
 	//
 	// The write REPLACES the record wholesale — fresh credentials, pending —
 	// at the version that was read, so a writer landing in between (a session
@@ -228,6 +231,7 @@ func (cfg Config) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// retrying blind: it has to run against the record that won. A connect
 	// task landing "verified" in the window is fine to replace; a second
 	// submission landing "pending" is not (see ConnectionStore).
+	var written *FantraxConnection
 	for attempt := 1; ; attempt++ {
 		creds := sealed
 		if choosing {
@@ -252,6 +256,7 @@ func (cfg Config) handleConnect(w http.ResponseWriter, r *http.Request) {
 		}
 		err := cfg.Connections.PutConnection(r.Context(), conn)
 		if err == nil {
+			written = conn
 			break
 		}
 		if !errors.Is(err, ErrConnectionConflict) {
@@ -290,6 +295,15 @@ func (cfg Config) handleConnect(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var prev *FantraxConnection
+	if ok {
+		prev = cur
+	}
+	if userTeam == "" && !cfg.countConnectLaunch(w, r, now) {
+		cfg.undoPendingConnection(r.Context(), written, prev)
+		return
+	}
+
 	// The caller goes in BOTH places, and they are not redundant. --user tells
 	// the connect command whose credentials to decrypt and verify; the caller
 	// argument sets the task's ROSTERBOT_USER_ID, which decides the S3 prefixes
@@ -301,6 +315,8 @@ func (cfg Config) handleConnect(w http.ResponseWriter, r *http.Request) {
 	id, err := cfg.Jobs.Run(r.Context(), caller.UserID,
 		[]string{"connect", "--user", string(caller.UserID)})
 	if err != nil {
+		log.Printf("lineupapi: connect launch failed for user %q: %v", caller.UserID, err)
+		cfg.undoPendingConnection(r.Context(), written, prev)
 		writeErr(w, http.StatusBadGateway, "could not start verification")
 		return
 	}
