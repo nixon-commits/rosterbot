@@ -512,6 +512,49 @@ func TestFormatRosterShape_RotationSupplyLine(t *testing.T) {
 	}
 }
 
+// TestFormatRosterShape_RotationSupplyWithoutACap pins rosterbot-jyt0.7: the
+// supply prints every week, and a missing cap is named. The line must not carry
+// any percentage, because without a cap there is no ratio to print.
+func TestFormatRosterShape_RotationSupplyWithoutACap(t *testing.T) {
+	out := FormatRosterShape(RosterShape{
+		Days: 7, DaysWithSnapshot: 7, HitterSlots: 13, PitcherSlots: 6,
+		SPRosterDaySum: 77,
+		Hitters:        SideShape{OwnedPts: 100, FieldedPts: 90, DeployableCount: 14, RosteredCount: 19},
+		Pitchers:       SideShape{OwnedPts: 50, FieldedPts: 50, DeployableCount: 2, RosteredCount: 13},
+	})
+	var line string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "Rotation supply:") {
+			line = l
+		}
+	}
+	if !strings.Contains(line, "~11.0 rosterable SPs") || !strings.Contains(line, "~15.4 starts/wk") {
+		t.Fatalf("rotation supply missing without a cap; line = %q in:\n%s", line, out)
+	}
+	if !strings.Contains(line, NoGSCapRecorded) {
+		t.Errorf("line does not name the missing cap: %q", line)
+	}
+	if strings.Contains(line, "%") || strings.Contains(line, "0/wk") {
+		t.Errorf("line invents a ratio or a zero cap: %q", line)
+	}
+	if strings.Contains(out, "Above 100%") {
+		t.Errorf("output explains a ratio it did not print:\n%s", out)
+	}
+}
+
+// No SP-eligible pitcher, or no counted day, is still nothing to measure: the
+// missing cap is the only absence that prints.
+func TestFormatRosterShape_RotationSupplyNeedsAStaff(t *testing.T) {
+	for _, s := range []RosterShape{
+		{Days: 7, DaysWithSnapshot: 7},
+		{Days: 7},
+	} {
+		if out := FormatRosterShape(s); strings.Contains(out, "Rotation supply:") {
+			t.Errorf("rotation supply printed with nothing measured (%+v):\n%s", s, out)
+		}
+	}
+}
+
 func TestFormatRosterShape_NamesExcludedDays(t *testing.T) {
 	out := FormatRosterShape(RosterShape{
 		Days: 7, DaysWithSnapshot: 4, DaysStale: 1, DaysPreSchema: 2,

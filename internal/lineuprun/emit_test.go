@@ -719,3 +719,68 @@ func TestEmitDate_CosmeticShuffleStaysQuiet(t *testing.T) {
 		t.Errorf("cosmetic shuffle should still be suppressed:\n%s", out)
 	}
 }
+
+// gainResult is a one-for-one hitter swap worth exactly in-out points.
+func gainResult(in, out float64) dateResult {
+	dr := goldenResult()
+	dr.hitterResult.Scored = []optimizer.ScoredPlayer{
+		scoredHitter("Coming In", "NYY", "", in, false, true),
+		scoredHitter("Going Out", "BOS", "012", out, true, true),
+	}
+	dr.pitcherResult.Scored = nil
+	dr.hitterResult.ToActivate = []fantrax.PlayerSlot{{PlayerID: "Coming In", PosID: "012"}}
+	dr.hitterResult.ToBench = []string{"Going Out"}
+	return dr
+}
+
+// The push threshold decides only whether the manager is told. Every case here
+// must reach ApplyLineup and print its moves, whatever it does to the push.
+func TestEmit_PushesOnlyAtOrAboveTheMinimumGain(t *testing.T) {
+	tests := []struct {
+		name     string
+		dr       dateResult
+		wantPush bool
+	}{
+		{"well below", gainResult(5.5, 5.0), false},
+		{"just below", gainResult(6.99, 5.0), false},
+		{"exactly at", gainResult(7.0, 5.0), true},
+		// 2.3 - 0.3 is 1.9999999999999998 in float64: a two-point gain that a
+		// bare >= would call less than two.
+		{"at, with float error below", gainResult(2.3, 0.3), true},
+		{"above", gainResult(9.0, 5.0), true},
+		// Worth about zero, but the current lineup is illegal.
+		{"required slot fix", requiredSlotMoveResult(), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newEmitHarness()
+			Emit(h.ft, h.inputs([]dateResult{tt.dr}, false))
+
+			if len(h.ft.applies) != 1 {
+				t.Fatalf("applies = %d, want 1: the threshold must never change the roster write", len(h.ft.applies))
+			}
+			out := h.out.String()
+			if !strings.Contains(out, "Changes (") || !strings.Contains(out, "Lineup applied successfully.") {
+				t.Errorf("the moves must be printed whether or not they are pushed:\n%s", out)
+			}
+			if got := len(h.notify) == 1; got != tt.wantPush {
+				t.Errorf("pushed = %v (%v), want %v", got, h.notify, tt.wantPush)
+			}
+			// A withheld push says so, or it looks like a broken notifier.
+			if got := strings.Contains(out, "Push not sent"); got == tt.wantPush {
+				t.Errorf("\"Push not sent\" printed = %v, want %v:\n%s", got, !tt.wantPush, out)
+			}
+		})
+	}
+}
+
+// A rejected apply is an alert, not a summary: the gain it would have earned
+// does not decide whether the operator hears about it.
+func TestEmit_ApplyFailureAlertsBelowTheMinimumGain(t *testing.T) {
+	h := newEmitHarness()
+	h.ft.applyErr = errors.New("rejected")
+	Emit(h.ft, h.inputs([]dateResult{gainResult(5.5, 5.0)}, false))
+	if len(h.notify) != 1 || !strings.Contains(h.notify[0], "apply failed") {
+		t.Errorf("notifications = %v, want one apply-failure alert", h.notify)
+	}
+}

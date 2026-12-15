@@ -275,16 +275,20 @@ type BacktestPitcherShapeOut struct {
 // supplies against how many the league permits. Above 100% is rotation the
 // roster owns and cannot deploy.
 //
-// The whole object is omitted rather than sent with a missing ratio when no GS
-// cap was recorded, matching backtest.RotationSupply.SupplyRate and the stdout
-// renderer, which prints nothing in that case: a bare "supplies 13.2
-// starts/wk" invites the reader to supply their own denominator for the one
-// quantity that actually moves.
+// Without a recorded GS cap the supply is still sent (rosterbot-jyt0.7), the
+// cap and the ratio are omitted, and GSCapStatus says why in words. The run
+// viewer prints keys and values verbatim: a cap of 0 or a ratio of 0% would
+// read as a measurement, and an omission alone would leave a bare supply figure
+// whose denominator the reader would then supply. The whole object is omitted
+// only when there was no staff to measure.
 type BacktestRotationOut struct {
 	MeanSPCount         float64 `json:"mean_sp_count"`
 	SupplyStartsPerWeek float64 `json:"supply_starts_per_week"`
-	GSCapPerWeek        int     `json:"gs_cap_per_week"`
-	SupplyPctOfCap      float64 `json:"supply_pct_of_cap"`
+	// GSCapPerWeek and SupplyPctOfCap are both set or both absent.
+	GSCapPerWeek   int      `json:"gs_cap_per_week,omitempty"`
+	SupplyPctOfCap *float64 `json:"supply_pct_of_cap,omitempty"`
+	// GSCapStatus is set only when no cap was recorded.
+	GSCapStatus string `json:"gs_cap_status,omitempty"`
 }
 
 // GradeResult is the grade job output (what was written to the Analysis Store).

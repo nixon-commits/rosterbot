@@ -182,7 +182,7 @@ func runBacktest(cmd *cobra.Command, args []string) error {
 			if backtestJSON {
 				enc := json.NewEncoder(w)
 				enc.SetIndent("", "  ")
-				if err := enc.Encode(report); err != nil {
+				if err := enc.Encode(backtestJSONDoc(report)); err != nil {
 					fmt.Fprintf(os.Stderr, "warning: encode backtest report: %v\n", err)
 				}
 				return

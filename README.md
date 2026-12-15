@@ -331,6 +331,8 @@ projected value each side of the roster actually fielded, against the league's
 slot counts and weekly game-start cap. Each side is normalized against its own
 owned value, so the two rates are comparable without reducing to the slot ratio.
 Days whose snapshots predate roster-status capture are excluded and named.
+A **rotation supply** line compares the starts your staff supplies in a week with
+the weekly cap. It prints every week, and says `no cap recorded` when there is none.
 
 </details>
 
@@ -476,6 +478,8 @@ The bot's game day, ordered by clock (times shown in ET for reading; the authori
 | 7:30a | Shadow capture | `shadow` | 11:30 UTC daily |
 
 The hourly `optimize` run is **today-only** — an hourly cadence can only legitimately learn anything new about today (late scratches, probables firming up), and re-deciding a future day's lineup every hour was pure churn (measured: 84% of lineup notifications were future-dated `--matchup` speculation re-decided the next hour, with individual players re-flipped 20-30+ times for one future date). The once-daily `optimize --matchup` pass pre-writes the rest of the current matchup week instead, ahead of the hourly window opening at 14:00 UTC.
+
+A lineup change is applied whatever it is worth, but the notification is sent only when the gain is 2 points or more. A smaller change is printed in the run output. Two cases always notify: a repair of an illegal lineup (a player in a slot he is no longer eligible for) and a failed apply.
 
 `entrypoint.sh` publishes the recap site from `./dist` to `SITE_BUCKET`, and the **public** dashboard data (`report/value.json`, `report/football.json` + `report/football-trades.json`) into `DASHBOARD_BUCKET`'s `report/` prefix — the same CloudFront distribution as the dashboard SPA. Any job can also be launched on demand as a one-off Fargate task (or via `POST /v1/jobs/{name}` — see below).
 
