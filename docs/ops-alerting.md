@@ -81,3 +81,32 @@ Two things about the runbook are deliberate. It disables the **GitHub** hook rat
 **Alert deduplication across deliveries (rosterbot-chs).** EventBridge can deliver one event more than once and async-invoke retries on a returned error; since the verdict is a pure function of a ledger that does not move between deliveries, a repeat recomputes the identical alert and pushes it again. `opsnotify/marker.go` records sent alerts under the `opsalert/` S3 prefix (its own prefix, not `notifications/` — that one is the user-facing feed the dashboard serves). Two invariants: the order is **check → send → mark**, never claim-then-send, because a claim taken before sending must be released on failure and a failed release leaves a permanent suppression — trading a duplicate alert for a missing one; and **every marker-store failure degrades to a duplicate, never to silence**. The task path keys on the **task id alone, not id+`detail.version`** — AWS documents version for exactly this, but ECS can emit several distinct STOPPED events for one task as container state settles, and those are not duplicate deliveries, so version would let each through even though they describe one dead run. Version is written into the marker body instead, where it dates the delivery that won without weakening the key. The prefix expires on a 30-day lifecycle rule, far past EventBridge's retry horizon.
 
 **Tenant fan-out gate (rosterbot-2twx, 2026-08-17).** `lambda/dispatch` launches a per-tenant job only for tenants whose Fantrax connection is `Usable()` (`ConnVerified`) — a pre-flight of the refusal every launched task applies anyway (`AuthorizeRun`). Without it, minting an invite immediately enrolled the tenant in the hourly fan-out (invite creates the user `active` before they've clicked the link), so every job failed at `tenantcreds` and paged the operator per (command, tenant) — a page-storm beginning the moment a tester was invited. Three rules are load-bearing: the store is **required, not optional** (`dispatch` errors on a nil `conns` — an optional gate silently admitting everyone is the fallback-is-a-valid-value shape); a connection-**read failure launches** (fail open — the task's own `AuthorizeRun` is the authority and fails loudly, where a Dynamo blip silently skipping every tenant is the invisible direction); and **`publishRoster` carries only the launchable tenants**, because the roster feeds `opsalert.Overdue`'s never-ran discovery and publishing every active tenant would re-page for exactly the never-connected testers the gate just silenced. A previously-running tenant whose connection breaks still gets one Overdue alert (their old runs age past the horizon), which is the intended "this tenant went dark" signal.
+
+**The notifier's own failure: queues, a drop alarm and an email (rosterbot-a4vn).** EventBridge invokes `OpsNotify` and `Dispatch` asynchronously. Lambda tries such an event three times in about three minutes and then drops it. So a Pushover outage longer than that lost the alert, and `Streak` speaks on the 1st and 3rd consecutive failure only: a lost first alert left a daily job silent until its third failure. `infra/async_failure.go` now gives each function an SQS on-failure queue (14 days, the SQS maximum) and a CloudWatch alarm that emails the operator through the `OpsAlarmTopic` SNS topic. Four properties are load-bearing:
+
+- **The alarm path uses neither Pushover nor a Lambda.** It reports that the Pushover path failed, and a function cannot report its own failure. The alarm names start with `rosterbot-ops-`, not `rosterbot-cis-`, because `CisAlarmRule` matches alarms by name and delivers them to `OpsNotify`.
+- **The metric is `AsyncEventsDropped`, not the queue depth and not `Errors`.** A depth alarm stays in ALARM until someone empties the queue, and CloudWatch notifies on a transition only, so each later failure would be silent. `Errors` counts each attempt, so it would email about a failure that a retry repaired.
+- **The topic keeps its default access policy and has no KMS key.** CDK's `EnforceSSL` on a topic creates a policy that *replaces* the default, and the default is what lets CloudWatch publish. Either mistake deploys green and silences the alarm.
+- **It does not see an error that a handler swallows.** `handleHeartbeat` and `handleDrift` return nil after a failed send on purpose, and their next tick sends again. This path covers the task, build and CIS alarm events, which nothing sends again, and every crash or timeout.
+
+The topic has **no subscription in the template**: the address does not belong in git, and SNS needs a person to confirm it. Until that is done once, the alarm changes state and tells nobody. Deploys do not remove the subscription.
+
+```bash
+TOPIC=$(aws cloudformation describe-stacks --stack-name InfraStack --region us-west-1 \
+  --query "Stacks[0].Outputs[?OutputKey=='OpsAlarmTopicArn'].OutputValue" --output text)
+aws sns subscribe --region us-west-1 --topic-arn "$TOPIC" --protocol email --notification-endpoint <address>
+# click the link in the "AWS Notification - Subscription Confirmation" email, then check:
+aws sns list-subscriptions-by-topic --region us-west-1 --topic-arn "$TOPIC"   # must show an ARN, not PendingConfirmation
+```
+
+Positive control, for the same reason the drift check has one. Both payloads are refused before any push or launch:
+
+```bash
+aws lambda invoke --region us-west-1 --function-name <OpsNotify> --invocation-type Event \
+  --cli-binary-format raw-in-base64-out --payload '{"detail-type":1}' /dev/null
+aws lambda invoke --region us-west-1 --function-name <Dispatch> --invocation-type Event \
+  --cli-binary-format raw-in-base64-out --payload '{}' /dev/null
+# expect, about 3-10 minutes later: one email for each alarm, and one message in each queue
+```
+
+After a real failure, read the queue (`OpsNotifyFailedEventsUrl` / `DispatchFailedEventsUrl` outputs). The message body holds the original event under `requestPayload`. To send it again, invoke the function with that payload. For `OpsNotify` task events the alert markers prevent a duplicate. For `Dispatch`, send it again only if no tenant was launched, because a launch has no such marker.
