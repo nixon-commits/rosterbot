@@ -285,17 +285,20 @@ func (s *FileUserStore) ClaimFantraxMembership(_ context.Context, id UserID, m M
 	if replaced == "" || slices.Contains(u.FantraxTeamIDs(), replaced) {
 		return nil
 	}
-	return s.releaseTeamClaim(id, replaced)
+	return s.releaseClaim(id, "team", replaced)
 }
 
-// releaseTeamClaim removes teamID's claim if id holds it. The caller holds the
+// releaseClaim removes the claim on value if id holds it. The caller holds the
 // mutex.
-func (s *FileUserStore) releaseTeamClaim(id UserID, teamID string) error {
-	holder, held, err := s.claimHolder("team", teamID)
+func (s *FileUserStore) releaseClaim(id UserID, kind, value string) error {
+	if value == "" {
+		return nil
+	}
+	holder, held, err := s.claimHolder(kind, value)
 	if err != nil || !held || holder != id {
 		return err
 	}
-	if err := os.Remove(s.claimPath("team", teamID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := os.Remove(s.claimPath(kind, value)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
@@ -321,7 +324,7 @@ func (s *FileUserStore) ReleaseTeam(_ context.Context, id UserID, teamID string)
 			return err
 		}
 	}
-	return s.releaseTeamClaim(id, teamID)
+	return s.releaseClaim(id, "team", teamID)
 }
 
 func (s *FileUserStore) Credentials(_ context.Context, id UserID) ([]webauthn.Credential, error) {
@@ -494,34 +497,21 @@ func (s *FileUserStore) DeleteUser(_ context.Context, id UserID) error {
 		return err
 	}
 
-	if err := os.RemoveAll(filepath.Dir(s.profilePath(id))); err != nil {
-		return err
-	}
-
-	// Release the uniqueness claims this user held. Checked against the
-	// holder so a half-written state can never release somebody else's claim.
+	// The claims before the user tree: the profile is the only record that
+	// names them, so a failure after it is gone would block the email and the
+	// teams for ever (rosterbot-8yov).
 	if ok {
-		type claim struct{ kind, val string }
-		claims := []claim{{"email", u.Email}}
-		for _, teamID := range u.FantraxTeamIDs() {
-			claims = append(claims, claim{"team", teamID})
+		if err := s.releaseClaim(id, "email", u.Email); err != nil {
+			return err
 		}
-		for _, c := range claims {
-			if c.val == "" {
-				continue
-			}
-			holder, has, err := s.claimHolder(c.kind, c.val)
-			if err != nil {
+		for _, teamID := range u.FantraxTeamIDs() {
+			if err := s.releaseClaim(id, "team", teamID); err != nil {
 				return err
 			}
-			if has && holder == id {
-				if err := os.Remove(s.claimPath(c.kind, c.val)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-					return err
-				}
-			}
 		}
 	}
-	return nil
+
+	return os.RemoveAll(s.userDir(id))
 }
 
 func (s *FileUserStore) UserByCredential(_ context.Context, credID []byte) (UserID, bool, error) {
