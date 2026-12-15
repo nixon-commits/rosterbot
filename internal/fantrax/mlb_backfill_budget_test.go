@@ -48,7 +48,7 @@ func shrinkBackfillBackoff(t *testing.T) {
 func TestBackfillDailyFPts_ConsecutiveExhaustionAbandonsThePass(t *testing.T) {
 	shrinkBackfillBackoff(t)
 	dir, leagueID := t.TempDir(), "TESTLG"
-	writeScoringCache(t, dir, leagueID, ScoringWeights{"1B": 1}, ScoringWeights{})
+	writeScoringCache(t, dir, leagueID, ScoringWeights{"1B": 1}, ScoringWeights{"K": 1})
 
 	var requests int
 	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -89,7 +89,7 @@ func TestBackfillDailyFPts_ConsecutiveExhaustionAbandonsThePass(t *testing.T) {
 func TestBackfillDailyFPts_DurableNotFoundNeverTripsTheBudget(t *testing.T) {
 	shrinkBackfillBackoff(t)
 	dir, leagueID := t.TempDir(), "TESTLG"
-	writeScoringCache(t, dir, leagueID, ScoringWeights{"1B": 1}, ScoringWeights{})
+	writeScoringCache(t, dir, leagueID, ScoringWeights{"1B": 1}, ScoringWeights{"K": 1})
 
 	notFound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound) // durable: returns on the first attempt

@@ -172,6 +172,43 @@ func (c *FileCache[T]) GetWithStaleFallbackAt(key string, fetch func() (T, error
 	return data, time.Time{}, err
 }
 
+// GetKeepLast is Get for configuration that must never be replaced by an empty
+// answer. usable says if a value is a real one.
+//
+// A fresh, usable copy is served with no fetch. Otherwise it fetches. If the
+// fetch fails, or gives a value that is not usable, nothing is stored and the
+// last usable copy is served at any age, with the same report as
+// GetWithStaleFallback. With no usable copy, it gives the error.
+//
+// A stored value is checked too, because a version of the code without this
+// check can have stored an empty one.
+func (c *FileCache[T]) GetKeepLast(key string, usable func(T) bool, fetch func() (T, error)) (T, error) {
+	stored, fetchedAt, found := c.loadAnyAt(key)
+	found = found && usable(stored)
+	if found && time.Since(fetchedAt) <= c.ttl {
+		return stored, nil
+	}
+	data, err := fetch()
+	if err == nil && !usable(data) {
+		err = fmt.Errorf("%s: the answer is empty", key)
+	}
+	if err == nil {
+		reportRecovery(key)
+		if saveErr := c.save(key, data); saveErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: failed to save cache %s: %v\n", key, saveErr)
+		}
+		return data, nil
+	}
+	if !found {
+		var zero T
+		return zero, err
+	}
+	now := staleNow()
+	fmt.Fprintf(os.Stderr, "⚠️ stale cache: %s (%s old) (%v)\n", key, roundAge(now.Sub(fetchedAt)), err)
+	reportStale(key, fetchedAt, now, err)
+	return stored, nil
+}
+
 // loadAnyAt reads a cached entry ignoring TTL expiry, returning the timestamp
 // it was fetched at alongside the data. The stale path needs the age, not just
 // the bytes: whether a degraded read is worth reporting is a question about how
