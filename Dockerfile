@@ -29,16 +29,23 @@ FROM debian:bookworm-slim
 #
 # 2026-07-12: the 147.0.7727.137-1~deb12u1 fallback pinned during that incident
 # was itself dropped from the live bookworm/main repo (apt: "Version not found",
-# exit 100) and broke every build for ~5h. The only version now available in
-# plain bookworm/main is 150.0.7871.100-1~deb12u1 — a newer point release than
-# the .46 that SIGTRAP'd, so the arm64 crash may be fixed. It is validated by the
-# CI build host itself via the headless smoke test below: if .100 still crashes
-# on Graviton, the build fails loudly here (this smoke test can pass locally on
-# Apple Silicon while crashing on Graviton, which is exactly what bit us before).
-# If it fails, the next currently-available bookworm/main version is the only
-# way forward — snapshot.debian.org still carries the older validated binaries if
-# a permanent pin to a known-good version is ever preferred over chasing current.
-ARG CHROMIUM_VERSION=150.0.7871.100-1~deb12u1
+# exit 100) and broke every build for ~5h.
+#
+# 2026-12-15 (rosterbot-frzz): raised from 150.0.7871.100-1~deb12u1, which
+# carried all 370 CRITICAL findings of the ECR scan. This version comes from
+# bookworm-security, not bookworm/main (main still has the old .100).
+# WARNING: bookworm-security keeps only the newest version. When Debian
+# publishes the next one, this pin fails with "Version not found" and every
+# image build fails until the pin is raised. Debian published 23 versions in the
+# 155 days before this change, about one each week. Read the current version:
+#   curl -s https://security.debian.org/debian-security/pool/updates/main/c/chromium/
+# snapshot.debian.org keeps all versions, if a pin that does not expire is
+# preferred.
+#
+# The headless smoke test below validates each version on the CI build host. It
+# can pass locally on Apple Silicon and still crash on Graviton (the .46 case
+# above), so a green local build is not proof for CodeBuild.
+ARG CHROMIUM_VERSION=156.0.8078.149-1~deb12u1
 RUN apt-get update && apt-get install -y --no-install-recommends \
       chromium=${CHROMIUM_VERSION} chromium-common=${CHROMIUM_VERSION} chromium-sandbox=${CHROMIUM_VERSION} \
       ca-certificates tini curl \
