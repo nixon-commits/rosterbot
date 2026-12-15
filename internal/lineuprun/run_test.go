@@ -14,6 +14,7 @@ import (
 	"github.com/nixon-commits/rosterbot/internal/config"
 	"github.com/nixon-commits/rosterbot/internal/fantrax"
 	"github.com/nixon-commits/rosterbot/internal/lineupapi"
+	"github.com/nixon-commits/rosterbot/internal/notify"
 	"github.com/nixon-commits/rosterbot/internal/projections"
 )
 
@@ -35,6 +36,11 @@ type fakeLineupClient struct {
 
 	seasonStart, seasonEnd time.Time
 	period                 fantrax.DailyPeriod // DailyPeriodFor's answer for every date
+
+	// extraSlots are hitter slots beyond the one UT. A player can only be in an
+	// illegal slot if the league defines that slot and it is not UT, which
+	// accepts every hitter.
+	extraSlots []fantrax.Slot
 
 	applies     []appliedLineup
 	invalidated []fantrax.DailyPeriod
@@ -71,7 +77,7 @@ func (f *fakeLineupClient) GetFullRoster() ([]fantrax.Player, fantrax.SlotCounts
 	return append(f.copyOf(f.hitters), f.copyOf(f.pitchers)...), fantrax.SlotCounts{}, nil
 }
 func (f *fakeLineupClient) GetActiveSlots() ([]fantrax.Slot, error) {
-	return []fantrax.Slot{{PosID: "014", PosName: "UT"}}, nil
+	return append([]fantrax.Slot{{PosID: "014", PosName: "UT"}}, f.extraSlots...), nil
 }
 func (f *fakeLineupClient) GetPitcherSlots() ([]fantrax.Slot, error) {
 	return []fantrax.Slot{{PosID: "017", PosName: "P"}}, nil
@@ -952,6 +958,91 @@ func TestRun_PlayoffIdleDayStillCapturesTheSnapshot(t *testing.T) {
 			}
 			if snap.ProjectionSystem != "depthcharts" {
 				t.Errorf("snapshot projection_system = %q, want depthcharts", snap.ProjectionSystem)
+			}
+		})
+	}
+}
+
+// recordingFeed is the dispatcher's durable sink, so a Run-level test can see
+// what was really sent rather than what the Emit seam was handed.
+type recordingFeed struct{ events []notify.Event }
+
+func (f *recordingFeed) Write(_ context.Context, e notify.Event) (string, error) {
+	f.events = append(f.events, e)
+	return "feed-1", nil
+}
+
+// TestRun_PushThreshold drives the minimum-gain rule through the whole run and
+// the real dispatcher. Every case applies the lineup; only the send differs.
+func TestRun_PushThreshold(t *testing.T) {
+	today := time.Date(2026, 8, 26, 0, 0, 0, 0, time.UTC)
+
+	swap := []fantrax.Player{
+		{ID: "h1", Name: "Coming In", MLBTeam: "NYY", Positions: []string{"012"}, Status: "Reserve"},
+		{ID: "h2", Name: "Going Out", MLBTeam: "BOS", Positions: []string{"012"}, Status: "Active", RosterPosition: "014"},
+	}
+	// An outfielder in a 1B slot: the fix moves him to UT and gains nothing.
+	illegal := []fantrax.Player{
+		{ID: "h1", Name: "Coming In", MLBTeam: "NYY", Positions: []string{"012"}, Status: "Active", RosterPosition: "002"},
+	}
+
+	tests := []struct {
+		name       string
+		hitters    []fantrax.Player
+		extraSlots []fantrax.Slot
+		hr         float64 // Coming In's HR over 100 G at HR:4; Going Out has 25, worth 1.00
+		wantGain   string
+		wantPush   bool
+	}{
+		{"below", swap, nil, 74, "Changes (+1.96 pts)", false},
+		{"at", swap, nil, 75, "Changes (+2.00 pts)", true},
+		{"above", swap, nil, 100, "Changes (+3.00 pts)", true},
+		{"required slot fix", illegal, []fantrax.Slot{{PosID: "002", PosName: "1B"}}, 75, "Changes (+0.00 pts)", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			feed := &recordingFeed{}
+			prev := notify.Default
+			notify.Default = &notify.Dispatcher{Feed: feed}
+			t.Cleanup(func() { notify.Default = prev })
+
+			ft := &fakeLineupClient{
+				hitters: append([]fantrax.Player(nil), tt.hitters...),
+				pitchers: []fantrax.Player{
+					{ID: "p1", Name: "Steady Reliever", MLBTeam: "BOS", Positions: []string{"016"}, PosShortNames: "RP", Status: "Active", RosterPosition: "017"},
+				},
+				seasonStart: time.Date(2026, 3, 25, 0, 0, 0, 0, time.UTC),
+				seasonEnd:   time.Date(2026, 9, 27, 0, 0, 0, 0, time.UTC),
+				period:      155,
+				extraSlots:  tt.extraSlots,
+			}
+			bat := projections.NewFanGraphsSourceFromEntries([]projections.SourceEntry{
+				{Name: "Coming In", Team: "NYY", Proj: projections.Projection{G: 100, HR: tt.hr}},
+				{Name: "Going Out", Team: "BOS", Proj: projections.Projection{G: 100, HR: 25}},
+			})
+			pit := projections.NewFanGraphsPitcherSourceFromEntries([]projections.PitcherSourceEntry{
+				{Name: "Steady Reliever", Team: "BOS", Proj: projections.PitcherProjection{G: 60, IP: 65, K: 70}},
+			})
+			sched := &fakeDateSchedule{fakeSchedule: fakeSchedule{playing: map[string]map[string]bool{
+				today.Format("2006-01-02"): {"NYY": true, "BOS": true},
+			}}}
+			cfg := &config.Config{LeagueID: "lg1", TeamID: "team1", AutoApply: true, Dates: []time.Time{today}}
+
+			var out bytes.Buffer
+			if _, err := Run(context.Background(), ft, cfg, withFakeDeps(Options{
+				Today: today, HitterSystem: "depthcharts", PitcherSystem: "depthcharts", Out: &out,
+			}, bat, pit, sched)); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			if !strings.Contains(out.String(), tt.wantGain) {
+				t.Fatalf("fixture does not produce %q:\n%s", tt.wantGain, out.String())
+			}
+			if len(ft.applies) != 1 {
+				t.Errorf("applies = %d, want 1", len(ft.applies))
+			}
+			if got := len(feed.events) == 1; got != tt.wantPush {
+				t.Errorf("sent = %v (%+v), want %v", got, feed.events, tt.wantPush)
 			}
 		})
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"time"
 
@@ -429,7 +430,31 @@ func renderPlannedMoves(out io.Writer, plan datePlan, slotName map[string]string
 	}
 }
 
-// applyLineupFor submits one date's authorized moves to Fantrax.
+// minPushGainPts is the smallest gain that sends the lineup push (activity
+// feed, APNs, Pushover). A smaller change is applied and printed the same way,
+// but the manager is not told about it.
+//
+// Measured over 2026-08-14..09-13 (rosterbot-jyt0.5): 45% of the 229 lineup
+// pushes reported a gain under one point, against a median of 3.4. Two points
+// removes about that 45% and changes nothing the roster does.
+const minPushGainPts = 2.0
+
+// worthPushing reports whether an applied plan is sent to the manager.
+//
+// A Required plan always is. It repairs an illegal lineup, so its gain is about
+// zero by construction and says nothing about whether it matters.
+//
+// The gain is compared at the two decimals the output prints. The delta is a
+// sum of float64 projections, so a two-point gain can arrive as
+// 1.9999999999999998; rounding also keeps the decision in agreement with the
+// figure the reader sees, so "+2.00 pts" is never reported as below 2.00.
+func (p datePlan) worthPushing() bool {
+	return p.Required || math.Round(p.Delta*100)/100 >= minPushGainPts
+}
+
+// applyLineupFor submits one date's authorized moves to Fantrax. A successful
+// apply is pushed only when the plan is worthPushing; the threshold never
+// decides whether the apply happens.
 //
 // An apply failure is logged and notified but not returned: aborting here would
 // drop any subsequent dates' work on a multi-date run and turn a partial
@@ -469,6 +494,12 @@ func applyLineupFor(ft emitClient, in EmitInputs, dr dateResult, auth applyAutho
 		fmt.Fprintf(in.Out, "  ⚠ roster cache not invalidated for %s: %v — the next run may read the pre-apply roster\n", dateKey, err)
 	}
 
+	if !plan.worthPushing() {
+		// Said on the run output, or a withheld push is indistinguishable from
+		// a broken notifier. The moves themselves are already printed above.
+		fmt.Fprintf(in.Out, "  Push not sent: gain %+.2f pts is below the %.2f pt minimum.\n", plan.Delta, minPushGainPts)
+		return
+	}
 	in.Notify(applySummary(dr, *plan, in.SlotName))
 }
 
