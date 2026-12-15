@@ -101,6 +101,12 @@ func discoverLeagues(ctx context.Context, sc leagueLister, cfg *FootballConfig, 
 	if err := cfg.requireSleeperUserID(); err != nil {
 		return nil, err
 	}
+	// Parsed before the first fetch, so the off-season stop below (exit 0)
+	// cannot hide a malformed value.
+	overrides, err := cfg.formatOverrides()
+	if err != nil {
+		return nil, err
+	}
 	seasons := discoverySeasons(state)
 	var (
 		leagues []sleeper.League
@@ -141,7 +147,7 @@ func discoverLeagues(ctx context.Context, sc leagueLister, cfg *FootballConfig, 
 	if len(leagues) == 0 {
 		return nil, fmt.Errorf("sleeper user %s has no NFL leagues for %s (0 returned)", cfg.SleeperUserID, label)
 	}
-	lcs := leagueContexts(leagues, cfg.FormatOverrides)
+	lcs := leagueContexts(leagues, overrides)
 	if len(lcs) == 0 {
 		line := fmt.Sprintf("Off-season: every Sleeper NFL league for user %s is complete (%d league(s) returned across %s). Nothing to do.",
 			cfg.SleeperUserID, len(leagues), label)

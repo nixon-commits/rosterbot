@@ -65,6 +65,52 @@ func (f *fakeLeagueLister) LeaguesForUser(_ context.Context, _, _, season string
 
 func withUser() *FootballConfig { return &FootballConfig{SleeperUserID: "u1"} }
 
+// A malformed SLEEPER_FORMAT_OVERRIDES must stop every multi-league job
+// loudly: all three discover their leagues here. It fails before the first
+// Sleeper read, so the off-season stop (exit 0) cannot hide it either.
+func TestDiscoverLeagues_BadFormatOverrideFailsBeforeAnyFetch(t *testing.T) {
+	t.Setenv("SLEEPER_USER_ID", "u1")
+	t.Setenv("SLEEPER_FORMAT_OVERRIDES", "9=nope")
+	cfg, err := loadFootballConfig()
+	if err != nil {
+		t.Fatalf("loadFootballConfig: %v (the shared loader must not judge the overrides)", err)
+	}
+	f := &fakeLeagueLister{bySeason: map[string][]sleeper.League{
+		"2026": {{LeagueID: "9", Name: "K", Status: "complete"}},
+	}}
+	var out strings.Builder
+	got, err := discoverLeagues(context.Background(), f, cfg, &sleeper.NFLState{Season: "2026"}, &out)
+	if err == nil || !strings.Contains(err.Error(), "SLEEPER_FORMAT_OVERRIDES") {
+		t.Fatalf("err = %v, want a failure that names SLEEPER_FORMAT_OVERRIDES", err)
+	}
+	if exitCodeFor(err) == 0 {
+		t.Error("a bad override must exit non-zero")
+	}
+	if got != nil || len(f.asked) != 0 {
+		t.Errorf("leagues=%v asked=%v, want nothing fetched", got, f.asked)
+	}
+}
+
+func TestDiscoverLeagues_AppliesTheConfiguredFormatOverride(t *testing.T) {
+	t.Setenv("SLEEPER_USER_ID", "u1")
+	t.Setenv("SLEEPER_FORMAT_OVERRIDES", "9=non_sf_redraft")
+	cfg, err := loadFootballConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeLeagueLister{bySeason: map[string][]sleeper.League{
+		"2026": {{LeagueID: "9", Name: "K", Status: "in_season", Settings: map[string]int{"type": 2}}},
+	}}
+	var out strings.Builder
+	got, err := discoverLeagues(context.Background(), f, cfg, &sleeper.NFLState{Season: "2026"}, &out)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("leagues=%v err=%v", got, err)
+	}
+	if p := got[0].Profile; p.Format != "non_sf_redraft" || p.FormatSource != "override" {
+		t.Errorf("override not applied: %+v", p)
+	}
+}
+
 func TestDiscoverySeasons_QueriesTheCreateSeasonOnlyWhenItDiffers(t *testing.T) {
 	cases := []struct {
 		name  string

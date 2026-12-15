@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nixon-commits/rosterbot/internal/alertmarker"
@@ -78,14 +79,6 @@ func runFootballOffers(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	players, err := sc.PlayersNFL(ctx)
-	if err != nil {
-		return fmt.Errorf("sleeper players: %w", err)
-	}
-	bundle, err := statsguy.LoadBundle(ctx, cacheDir, cacheTTL(statsguy.CacheTTL))
-	if err != nil {
-		return fmt.Errorf("statsguy bundle: %w", err)
-	}
 	// Soft: a marker store we cannot build disables dedup, not the alert --
 	// the same policy as football-trades.
 	markers, err := statestore.FromEnv().FootballOfferMarkers()
@@ -99,14 +92,15 @@ func runFootballOffers(cmd *cobra.Command, args []string) error {
 		func(ctx context.Context, lc leagueContext) (leagueOffers, error) {
 			return loadLeagueOffers(ctx, sc, auth, cfg.SleeperUserID, lc.League.LeagueID)
 		},
-		func(lc leagueContext, li leagueOffers, keep []sleeper.Transaction) offerRunResult {
+		func() (offerValues, error) { return loadOfferValues(ctx, sc) },
+		func(lc leagueContext, li leagueOffers, keep []sleeper.Transaction, v offerValues) offerRunResult {
 			return gradeAndAlertOffers(ctx, offerRunInputs{
 				markers:  markers,
 				now:      now,
 				offers:   keep,
 				myRoster: li.myRoster,
-				players:  players,
-				bundle:   bundle,
+				players:  v.players,
+				bundle:   v.bundle,
 				names:    li.names,
 				league:   lc.Profile,
 				dryRun:   dryRun,
@@ -144,11 +138,30 @@ func verifyOfferIdentity(got, want string) error {
 type offerLoader func(ctx context.Context, lc leagueContext) (leagueOffers, error)
 
 // offerRunner grades and alerts one league's kept offers.
-type offerRunner func(lc leagueContext, li leagueOffers, keep []sleeper.Transaction) offerRunResult
+type offerRunner func(lc leagueContext, li leagueOffers, keep []sleeper.Transaction, v offerValues) offerRunResult
+
+// offerValues is what grading an offer needs beyond its league: the Sleeper
+// player dump for the names and the StatsGuy bundle for the prices.
+type offerValues struct {
+	players map[string]sleeper.Player
+	bundle  *statsguy.Bundle
+}
+
+func loadOfferValues(ctx context.Context, sc *sleeper.Client) (offerValues, error) {
+	players, err := sc.PlayersNFL(ctx)
+	if err != nil {
+		return offerValues{}, fmt.Errorf("sleeper players: %w", err)
+	}
+	bundle, err := statsguy.LoadBundle(ctx, cacheDir, cacheTTL(statsguy.CacheTTL))
+	if err != nil {
+		return offerValues{}, fmt.Errorf("statsguy bundle: %w", err)
+	}
+	return offerValues{players: players, bundle: bundle}, nil
+}
 
 // pollOffers runs load -> select -> run for every league: forEachLeague's
 // isolation (one league's hiccup is warned and skipped, the rest still run)
-// with the four rules of this job asserted rather than read.
+// with the five rules of this job asserted rather than read.
 //
 //   - ErrUnauthorized aborts the run at once and no further league is loaded:
 //     every league would fail the same way, and six warnings read as six
@@ -161,7 +174,17 @@ type offerRunner func(lc leagueContext, li leagueOffers, keep []sleeper.Transact
 //     filters the server was asked to apply is the one in-band sign that the
 //     query semantics differ from what the code assumes, so it is named in a
 //     warning rather than dropped.
-func pollOffers(ctx context.Context, leagues []leagueContext, myUserID string, now time.Time, load offerLoader, run offerRunner, out io.Writer) (total offerRunResult, found int, failed []string, err error) {
+//   - values is called at most once, and only when a league has a live offer:
+//     an outage must not fail a run with nothing to grade (rosterbot-9sag).
+//     When it fails, no offer is graded, the remaining leagues still print
+//     their coverage lines, and the run fails with the number of offers it
+//     could not grade.
+func pollOffers(ctx context.Context, leagues []leagueContext, myUserID string, now time.Time, load offerLoader, values func() (offerValues, error), run offerRunner, out io.Writer) (total offerRunResult, found int, failed []string, err error) {
+	loadValues := sync.OnceValues(values)
+	var (
+		valuesErr error
+		ungraded  int
+	)
 	failed, err = forEachLeague(ctx, "football-offers", leagues, load,
 		func(e error) bool { return errors.Is(e, sleeperauth.ErrUnauthorized) },
 		func(lc leagueContext, li leagueOffers) {
@@ -180,11 +203,23 @@ func pollOffers(ctx context.Context, leagues []leagueContext, myUserID string, n
 			}
 			fmt.Fprintf(out, "football-offers: %s: %d proposed for roster %d, %d to me and live\n", lc.League.Name, len(li.offers), li.myRoster, len(sel.Keep))
 
-			res := run(lc, li, sel.Keep)
+			var v offerValues
+			if len(sel.Keep) > 0 {
+				var verr error
+				if v, verr = loadValues(); verr != nil {
+					valuesErr = verr
+					ungraded += len(sel.Keep)
+					return
+				}
+			}
+			res := run(lc, li, sel.Keep, v)
 			total.Graded += res.Graded
 			total.Alerted += res.Alerted
 			total.Skipped += res.Skipped
 		})
+	if err == nil && valuesErr != nil {
+		err = fmt.Errorf("football-offers: %d live offer(s) not graded: %w", ungraded, valuesErr)
+	}
 	return total, found, failed, err
 }
 

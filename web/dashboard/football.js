@@ -67,7 +67,9 @@ export async function renderFootball(root) {
     api.reportFootballTrades().catch(() => null),
   ]);
 
-  const state = { format: "sf_dynasty" };
+  // chosen stays false until the viewer presses a format button: see
+  // tradeFormat.
+  const state = { format: "sf_dynasty", chosen: false };
   const view = buildLayout(root, standings, trades);
   wireFormatSeg(view, state, () => paint(view, standings, trades, state));
   paint(view, standings, trades, state);
@@ -174,7 +176,7 @@ function tradesCoverageLine(trades) {
   const regraded = trades.regraded
     ? ` ${trades.regraded} of them ${trades.regraded === 1 ? "was" : "were"} rebuilt after the fact and carry today's prices, badged Regraded.`
     : "";
-  return `${n} trade${n === 1 ? "" : "s"}${span}, each valued as priced when it was graded.${regraded}`;
+  return `${n} trade${n === 1 ? "" : "s"}${span}, each valued as priced when it was graded.${regraded} Each card opens in the format its alert used; a format button above switches every card.`;
 }
 
 // ------------------------------------------------------------- standings
@@ -394,6 +396,16 @@ function sidePanel(side, format, verdict) {
   return panel;
 }
 
+// tradeFormat is the format one trade card renders in. Until the viewer
+// presses a format button it is the trade's own alertFormat, so the headline
+// badge names the winner the alert named: the log holds leagues of every kind,
+// and the standings' sf_dynasty default is the wrong column for a redraft
+// league (rosterbot-2s5m). After that the viewer's choice applies to every
+// card. A row with no known alertFormat follows the toggle.
+function tradeFormat(trade, state) {
+  return !state.chosen && FORMAT_LABEL[trade.alertFormat] ? trade.alertFormat : state.format;
+}
+
 function tradeCard(trade, format) {
   const card = el("div", "card");
   const verdict = trade.verdicts ? trade.verdicts[format] : null;
@@ -410,6 +422,9 @@ function tradeCard(trade, format) {
   const league = el("span", "badge badge-info", trade.leagueName || "—");
   if (!trade.leagueName) league.title = "League not recorded — this row predates multi-league polling";
   head.appendChild(league);
+  // Named on every card: before the toggle is used, neighbouring cards can be
+  // in different formats, and the toggle's active button cannot say so.
+  head.appendChild(el("span", "badge badge-info", FORMAT_LABEL[format]));
   head.appendChild(verdictBadge(verdict));
   if (trade.regraded) {
     head.appendChild(el("span", "badge badge-info", "Regraded"));
@@ -452,7 +467,7 @@ function paintTrades(host, model, state) {
     host.replaceChildren(box);
     return;
   }
-  const cards = model.trades.map((t) => tradeCard(t, state.format));
+  const cards = model.trades.map((t) => tradeCard(t, tradeFormat(t, state)));
   host.replaceChildren(...cards);
 }
 
@@ -467,6 +482,7 @@ function wireFormatSeg(view, state, rerender) {
     b.classList.toggle("active", key === state.format);
     b.addEventListener("click", () => {
       state.format = key;
+      state.chosen = true;
       view.seg.querySelectorAll("button").forEach((btn) => btn.classList.toggle("active", btn.dataset.key === key));
       rerender();
     });

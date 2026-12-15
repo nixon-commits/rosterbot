@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"go/ast"
 	"io"
 	"os"
 	"strings"
@@ -313,13 +315,127 @@ type pollHarness struct {
 	keeps  map[string]int
 }
 
-func (h *pollHarness) run(lc leagueContext, _ leagueOffers, keep []sleeper.Transaction) offerRunResult {
+func (h *pollHarness) run(lc leagueContext, _ leagueOffers, keep []sleeper.Transaction, _ offerValues) offerRunResult {
 	h.ran = append(h.ran, lc.League.LeagueID)
 	if h.keeps == nil {
 		h.keeps = map[string]int{}
 	}
 	h.keeps[lc.League.LeagueID] = len(keep)
 	return offerRunResult{Graded: len(keep), Alerted: len(keep)}
+}
+
+// noValues is the valuation loader for the tests that are not about it.
+func noValues() (offerValues, error) { return offerValues{}, nil }
+
+// offersFor is a loader that gives each league the number of live offers
+// counts names for it.
+func offersFor(counts map[string]int) offerLoader {
+	return func(_ context.Context, lc leagueContext) (leagueOffers, error) {
+		li := leagueOffers{myRoster: 8}
+		for i := range counts[lc.League.LeagueID] {
+			li.offers = append(li.offers, offer(fmt.Sprintf("%s-%d", lc.League.LeagueID, i), nil))
+		}
+		return li, nil
+	}
+}
+
+// A StatsGuy outage must not fail (and page) an hourly run with nothing to
+// grade (rosterbot-9sag). Rows that selection discards are not offers to
+// grade either.
+func TestPollOffers_NoLiveOfferNeverLoadsTheValues(t *testing.T) {
+	h := &pollHarness{}
+	calls := 0
+	down := func() (offerValues, error) { calls++; return offerValues{}, errors.New("statsguy 503") }
+	var out bytes.Buffer
+	_, found, failed, err := pollOffers(context.Background(), []leagueContext{pollLeague("A", "Alpha"), pollLeague("B", "Bravo")}, "me", offerNow,
+		func(_ context.Context, lc leagueContext) (leagueOffers, error) {
+			li := leagueOffers{myRoster: 8}
+			if lc.League.LeagueID == "B" {
+				li.offers = []sleeper.Transaction{offer("mine", func(x *sleeper.Transaction) { x.Creator = "me" })}
+			}
+			return li, nil
+		}, down, h.run, &out)
+	if err != nil || len(failed) != 0 || found != 1 {
+		t.Errorf("err=%v failed=%v found=%d, want a clean run: no offer needed a value", err, failed, found)
+	}
+	if calls != 0 {
+		t.Errorf("values loaded %d time(s), want 0", calls)
+	}
+}
+
+// The other half: with a live offer, a run that cannot price it must fail,
+// and must not hand the offer to the runner, which would alert it unpriced
+// and mark it as done.
+func TestPollOffers_LiveOfferWithoutValuesFailsTheRun(t *testing.T) {
+	h := &pollHarness{}
+	calls := 0
+	outage := errors.New("statsguy 503")
+	down := func() (offerValues, error) { calls++; return offerValues{}, outage }
+	var out bytes.Buffer
+	leagues := []leagueContext{pollLeague("A", "Alpha"), pollLeague("B", "Bravo"), pollLeague("C", "Charlie")}
+	_, _, _, err := pollOffers(context.Background(), leagues, "me", offerNow,
+		offersFor(map[string]int{"A": 1, "C": 2}), down, h.run, &out)
+	if !errors.Is(err, outage) {
+		t.Fatalf("err = %v, want it to wrap the outage", err)
+	}
+	if !strings.Contains(err.Error(), "3 live offer(s)") {
+		t.Errorf("err = %q, want it to count the ungraded offers", err)
+	}
+	if calls != 1 {
+		t.Errorf("values loaded %d time(s), want 1: a failed load is not repeated per league", calls)
+	}
+	if h.keeps["A"] != 0 || h.keeps["C"] != 0 {
+		t.Errorf("keeps = %v: an offer reached the runner without values", h.keeps)
+	}
+}
+
+func TestPollOffers_LoadsTheValuesOnceForEveryLeague(t *testing.T) {
+	calls := 0
+	want := &statsguy.Bundle{}
+	values := func() (offerValues, error) { calls++; return offerValues{bundle: want}, nil }
+	graded := 0
+	var out bytes.Buffer
+	_, _, _, err := pollOffers(context.Background(), []leagueContext{pollLeague("A", "Alpha"), pollLeague("B", "Bravo")}, "me", offerNow,
+		offersFor(map[string]int{"A": 1, "B": 1}), values,
+		func(_ leagueContext, _ leagueOffers, keep []sleeper.Transaction, v offerValues) offerRunResult {
+			if v.bundle != want {
+				t.Error("runner did not receive the loaded values")
+			}
+			graded += len(keep)
+			return offerRunResult{}
+		}, &out)
+	if err != nil || calls != 1 || graded != 2 {
+		t.Errorf("err=%v calls=%d graded=%d, want nil, 1 and 2", err, calls, graded)
+	}
+}
+
+// runFootballOffers cannot be driven from a test (verifyOfferIdentity's doc
+// comment), so the glue is pinned on the syntax tree: it must hand the loader
+// to pollOffers, never call it or either fetch itself before the poll.
+func TestRunFootballOffers_LoadsValuesOnlyThroughThePoll(t *testing.T) {
+	fn := parseCmdFunc(t, "football_offers.go", "runFootballOffers")
+	deferred := false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			ast.Inspect(n.Body, func(m ast.Node) bool {
+				if id, ok := m.(*ast.Ident); ok && id.Name == "loadOfferValues" {
+					deferred = true
+				}
+				return true
+			})
+			return false
+		case *ast.Ident:
+			switch n.Name {
+			case "loadOfferValues", "PlayersNFL", "LoadBundle":
+				t.Errorf("runFootballOffers uses %s before the poll knows whether an offer exists", n.Name)
+			}
+		}
+		return true
+	})
+	if !deferred {
+		t.Error("runFootballOffers never passes loadOfferValues to the poll")
+	}
 }
 
 func TestPollOffers_UnauthorizedAbortsTheRun(t *testing.T) {
@@ -330,7 +446,7 @@ func TestPollOffers_UnauthorizedAbortsTheRun(t *testing.T) {
 		func(_ context.Context, lc leagueContext) (leagueOffers, error) {
 			h.loaded = append(h.loaded, lc.League.LeagueID)
 			return leagueOffers{}, sleeperauth.ErrUnauthorized
-		}, h.run, &out)
+		}, noValues, h.run, &out)
 	if !errors.Is(err, sleeperauth.ErrUnauthorized) {
 		t.Fatalf("err = %v, want it to wrap ErrUnauthorized", err)
 	}
@@ -352,7 +468,7 @@ func TestPollOffers_OneFailingLeagueDoesNotStopTheOthers(t *testing.T) {
 				return leagueOffers{}, errors.New("sleeper 502")
 			}
 			return leagueOffers{myRoster: 8, offers: []sleeper.Transaction{offer("o-"+lc.League.LeagueID, nil)}}, nil
-		}, h.run, &out)
+		}, noValues, h.run, &out)
 	if err != nil {
 		t.Fatalf("err = %v, want nil: a plain league failure is reported through failed", err)
 	}
@@ -375,7 +491,7 @@ func TestPollOffers_NoRosterIsSkippedAndSaid(t *testing.T) {
 	var out bytes.Buffer
 	_, found, failed, err := pollOffers(context.Background(), []leagueContext{pollLeague("A", "Alpha")}, "me", offerNow,
 		func(context.Context, leagueContext) (leagueOffers, error) { return leagueOffers{myRoster: 0}, nil },
-		h.run, &out)
+		noValues, h.run, &out)
 	if err != nil || len(failed) != 0 || found != 0 {
 		t.Errorf("err=%v failed=%v found=%d", err, failed, found)
 	}
@@ -392,7 +508,7 @@ func TestPollOffers_CoverageLinePrintsTheZeroCase(t *testing.T) {
 	var out bytes.Buffer
 	_, found, _, err := pollOffers(context.Background(), []leagueContext{pollLeague("A", "Alpha")}, "me", offerNow,
 		func(context.Context, leagueContext) (leagueOffers, error) { return leagueOffers{myRoster: 8}, nil },
-		h.run, &out)
+		noValues, h.run, &out)
 	if err != nil || found != 0 {
 		t.Errorf("err=%v found=%d", err, found)
 	}
@@ -429,7 +545,7 @@ func TestPollOffers_UnexpectedRowIsWarnedAndCounted(t *testing.T) {
 					offer("done", func(x *sleeper.Transaction) { x.Status = "complete" }),
 					offer("mine", func(x *sleeper.Transaction) { x.Creator = "me" }),
 				}}, nil
-			}, h.run, &out)
+			}, noValues, h.run, &out)
 	})
 	if err != nil {
 		t.Fatalf("err = %v, want nil: an unexpected row is a warning, not a failure", err)
@@ -454,7 +570,7 @@ func TestPollOffers_NoUnexpectedRowsIsSilent(t *testing.T) {
 		_, _, _, _ = pollOffers(context.Background(), []leagueContext{pollLeague("A", "Alpha")}, "me", offerNow,
 			func(context.Context, leagueContext) (leagueOffers, error) {
 				return leagueOffers{myRoster: 8, offers: []sleeper.Transaction{offer("live", nil)}}, nil
-			}, h.run, &out)
+			}, noValues, h.run, &out)
 	})
 	if strings.Contains(stderr, "unexpected") {
 		t.Errorf("stderr = %q, want no warning for a clean league", stderr)

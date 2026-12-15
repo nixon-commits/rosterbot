@@ -1,6 +1,13 @@
 package cmd
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+)
 
 // SLEEPER_LEAGUE_ID is football-values' requirement alone: the multi-league
 // jobs discover their leagues from SLEEPER_USER_ID and never read it, so the
@@ -162,18 +169,26 @@ func TestLoadFootballConfig_SleeperUserIDIsOptionalAtLoad(t *testing.T) {
 	}
 }
 
-func TestLoadFootballConfig_FormatOverridesParsedAndRejected(t *testing.T) {
-	t.Setenv("SLEEPER_LEAGUE_ID", "L")
-	t.Setenv("SLEEPER_FORMAT_OVERRIDES", "1=sf_redraft")
-	cfg, err := loadFootballConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.FormatOverrides["1"] != "sf_redraft" {
-		t.Errorf("override not parsed: %v", cfg.FormatOverrides)
-	}
+// SLEEPER_FORMAT_OVERRIDES is read by the multi-league jobs alone. Parsing it
+// in the shared loader let a malformed value stop football-values, the daily
+// value store producer, over a variable it never uses (rosterbot-eyso). This
+// drives the real command: a cancelled context stops it at its first Sleeper
+// read, so reaching that read proves the bad value did not stop the run.
+func TestRunFootballValues_IgnoresABadFormatOverride(t *testing.T) {
+	t.Setenv("SLEEPER_LEAGUE_ID", "lg1")
+	t.Setenv("STATE_BUCKET", "")
+	t.Setenv("RUN_ID", "")
 	t.Setenv("SLEEPER_FORMAT_OVERRIDES", "1=nope")
-	if _, err := loadFootballConfig(); err == nil {
-		t.Errorf("a malformed override must fail config load, not be skipped")
+	origNoCache, origDate := noCache, footballValuesDate
+	t.Cleanup(func() { noCache, footballValuesDate = origNoCache, origDate })
+	noCache, footballValuesDate = true, ""
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	err := runFootballValues(cmd, nil)
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "sleeper league") {
+		t.Errorf("err = %v, want the run to reach its first Sleeper read: football-values never uses the overrides", err)
 	}
 }
