@@ -29,21 +29,44 @@ FROM debian:bookworm-slim
 #
 # 2026-07-12: the 147.0.7727.137-1~deb12u1 fallback pinned during that incident
 # was itself dropped from the live bookworm/main repo (apt: "Version not found",
-# exit 100) and broke every build for ~5h. The only version now available in
-# plain bookworm/main is 150.0.7871.100-1~deb12u1 — a newer point release than
-# the .46 that SIGTRAP'd, so the arm64 crash may be fixed. It is validated by the
-# CI build host itself via the headless smoke test below: if .100 still crashes
-# on Graviton, the build fails loudly here (this smoke test can pass locally on
-# Apple Silicon while crashing on Graviton, which is exactly what bit us before).
-# If it fails, the next currently-available bookworm/main version is the only
-# way forward — snapshot.debian.org still carries the older validated binaries if
-# a permanent pin to a known-good version is ever preferred over chasing current.
-ARG CHROMIUM_VERSION=150.0.7871.100-1~deb12u1
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# exit 100) and broke every build for ~5h.
+#
+# 2026-12-15 (rosterbot-frzz): raised from 150.0.7871.100-1~deb12u1, which
+# carried all 370 CRITICAL findings of the ECR scan. Current versions exist only
+# in bookworm-security, which deletes each version when the next one arrives,
+# about once a week. A pin on that live archive would soon break every build.
+# So chromium also has a source at snapshot.debian.org, which keeps all versions
+# (rosterbot-587u). All other packages keep the live sources and their fixes.
+#
+# This pin does not expire, and so browser fixes arrive only by hand. To raise it:
+#   1. Read the current version:
+#      curl -s https://security.debian.org/debian-security/pool/updates/main/c/chromium/
+#   2. Set CHROMIUM_VERSION to that version.
+#   3. Set CHROMIUM_SNAPSHOT to a UTC time when that version was current, at
+#      least two days after Debian published it. The first_seen time at
+#      snapshot.debian.org is too early: its index still has the old version.
+# The apt-cache check fails the build if the snapshot does not have the pinned
+# version. Without it, the live archive would hide a wrong CHROMIUM_SNAPSHOT
+# until the next Chromium release, and then every build would fail.
+#
+# check-valid-until=no applies to the snapshot source only. A snapshot Release
+# file is always past its Valid-Until date. apt still verifies its signature.
+#
+# The headless smoke test below validates each version on the CI build host. It
+# can pass locally on Apple Silicon and still crash on Graviton (the .46 case
+# above), so a green local build is not proof for CodeBuild.
+ARG CHROMIUM_VERSION=156.0.8078.149-1~deb12u1
+ARG CHROMIUM_SNAPSHOT=20261212T000000Z
+RUN echo "deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://snapshot.debian.org/archive/debian-security/${CHROMIUM_SNAPSHOT}/ bookworm-security main" \
+      > /etc/apt/sources.list.d/snapshot-chromium.list \
+ && apt-get -o Acquire::Retries=5 update \
+ && { apt-cache madison chromium | grep -F snapshot.debian.org | grep -qF " ${CHROMIUM_VERSION} " \
+      || { echo "chromium ${CHROMIUM_VERSION} is not in snapshot ${CHROMIUM_SNAPSHOT}" >&2; exit 1; }; } \
+ && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
       chromium=${CHROMIUM_VERSION} chromium-common=${CHROMIUM_VERSION} chromium-sandbox=${CHROMIUM_VERSION} \
       ca-certificates tini curl \
  && apt-mark hold chromium chromium-common chromium-sandbox \
- && rm -rf /var/lib/apt/lists/* \
+ && rm -rf /var/lib/apt/lists/* /etc/apt/sources.list.d/snapshot-chromium.list \
  && rm -f /usr/lib/*/libLLVM-15.so* \
  && chromium --headless=new --disable-gpu --no-sandbox --dump-dom \
       'data:text/html,<h1>render-ok</h1>' | grep -q render-ok
