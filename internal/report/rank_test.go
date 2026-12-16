@@ -346,3 +346,19 @@ func TestRankSystems_EmptySystemsSortLastAndAreNeverBest(t *testing.T) {
 		t.Errorf("empty system must sort last and never be Best: %+v", got[1])
 	}
 }
+
+// DailyRho keeps the days apart and leaves out a day that cannot be ranked.
+func TestDailyRho_OnlyRankableDays(t *testing.T) {
+	row := func(dt string, proj, act float64) analysis.GradeRow {
+		return analysis.GradeRow{Dt: dt, Projected: proj, Actual: act}
+	}
+	got := DailyRho([]analysis.GradeRow{
+		row("2026-07-01", 1, 1), row("2026-07-01", 2, 2), row("2026-07-01", 3, 3),
+		row("2026-07-02", 1, 3), row("2026-07-02", 2, 2), row("2026-07-02", 3, 1),
+		row("2026-07-03", 1, 1), row("2026-07-03", 2, 2), // two rows: too few
+		row("2026-07-04", 1, 5), row("2026-07-04", 2, 5), row("2026-07-04", 3, 5), // no variance
+	})
+	if len(got) != 2 || math.Abs(got["2026-07-01"]-1) > 1e-9 || math.Abs(got["2026-07-02"]+1) > 1e-9 {
+		t.Errorf("DailyRho = %v, want +1 and -1 on the first two days only", got)
+	}
+}

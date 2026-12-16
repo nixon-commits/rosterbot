@@ -80,18 +80,9 @@ func SetFetchedAt(s Store, key string, fetchedAt time.Time) (bool, error) {
 	if err != nil || !found {
 		return false, err
 	}
-	var env map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &env); err != nil {
+	out, err := restamp(raw, fetchedAt)
+	if err != nil {
 		return false, fmt.Errorf("corrupt cache entry %s: %w", key, err)
-	}
-	stamp, err := json.Marshal(fetchedAt)
-	if err != nil {
-		return false, err
-	}
-	env["fetched_at"] = stamp
-	out, err := json.Marshal(env)
-	if err != nil {
-		return false, err
 	}
 	return true, s.Put(key, out)
 }

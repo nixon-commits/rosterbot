@@ -214,5 +214,6 @@ run-all:
 	@echo "=== invite --dry-run ===";                        time go run . invite --dry-run --email smoke@example.test --name Smoke && echo
 	@echo "=== user set-team --dry-run ===";                 time go run . user set-team --dry-run --user smoke-nobody --team team-0 || true; echo
 	@echo "=== projection-site --out /tmp/rosterbot-proj-report ==="; time go run . projection-site --out /tmp/rosterbot-proj-report || echo "(tolerated: needs an Analysis Store that may be empty locally)" && echo
+	@echo "=== season-review --out /tmp/season-review.md ==="; time go run . season-review --force --out /tmp/season-review.md || echo "(tolerated: needs a season of stores that may be empty locally)" && echo
 	@echo "=== cache size ===";                           du -sh .cache/ 2>/dev/null || echo "(no cache directory)";      echo
 	@echo "=== DONE ==="

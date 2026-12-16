@@ -348,6 +348,13 @@ func (s *Selector) RunLedger() (RunWriter, error) {
 		func(dir string) RunWriter { return lineupapi.NewFileRunStore(dir) })
 }
 
+// RunHistory is the read side of the run ledger.
+func (s *Selector) RunHistory() (lineupapi.RunStore, error) {
+	return pick(s, runLedgerArtifact,
+		func(ctx context.Context, b, p string) (lineupapi.RunStore, error) { return s3lineup.NewRuns(ctx, b, p) },
+		func(dir string) lineupapi.RunStore { return lineupapi.NewFileRunStore(dir) })
+}
+
 func (s *Selector) Output() (lineupapi.OutputWriter, error) {
 	return pick(s, runOutputArtifact,
 		func(ctx context.Context, b, p string) (lineupapi.OutputWriter, error) {
@@ -362,6 +369,25 @@ func (s *Selector) Notifications() (lineupapi.NotificationWriter, error) {
 			return s3lineup.NewNotifications(ctx, b, p)
 		},
 		func(dir string) lineupapi.NotificationWriter { return lineupapi.NewFileNotificationStore(dir) })
+}
+
+// NotificationHistory is the read side of the activity feed.
+func (s *Selector) NotificationHistory() (lineupapi.NotificationStore, error) {
+	return pick(s, notificationArtifact,
+		func(ctx context.Context, b, p string) (lineupapi.NotificationStore, error) {
+			return s3lineup.NewNotifications(ctx, b, p)
+		},
+		func(dir string) lineupapi.NotificationStore { return lineupapi.NewFileNotificationStore(dir) })
+}
+
+// Listing returns a lister that gives counts and dates for one prefix of the
+// state bucket, and no object bodies. It returns nil in local mode, where the
+// only prefix that needs it (opsalert/) has no directory.
+func (s *Selector) Listing() (lineupapi.InfraLister, error) {
+	if s.bucket == "" {
+		return nil, nil
+	}
+	return s3lineup.NewInfra(context.Background(), s.bucket)
 }
 
 func (s *Selector) Progress() (lineupapi.ProgressWriter, error) {

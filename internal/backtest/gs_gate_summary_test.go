@@ -262,3 +262,17 @@ func TestFormatGateSummary_FloorLineDistinguishesAbsentFromMet(t *testing.T) {
 		t.Errorf("protections should be reported:\n%s", fired)
 	}
 }
+
+// A starter that the gate declined was a starter before the gate acted.
+func TestSummarizeGSGate_StarterDaysIncludeSuppressedStarts(t *testing.T) {
+	dir := t.TempDir()
+	writeTestSnapshot(t, dir, day("2026-04-10"), []SnapshotPlayer{
+		{PlayerID: "p1", IsPitcher: true, IsStarter: true},
+		{PlayerID: "p2", IsPitcher: true, GSSuppressed: true},
+		{PlayerID: "p3", IsPitcher: true, HasGame: true},
+	})
+	got := SummarizeGSGate(NewFileSnapshotStore(dir), "", []time.Time{day("2026-04-10")})
+	if got.StarterDays != 2 {
+		t.Errorf("StarterDays = %d, want 2", got.StarterDays)
+	}
+}

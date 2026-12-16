@@ -113,6 +113,10 @@ func withRetry[T any](label string, backoff []time.Duration, fetch func() (T, er
 		}
 		lastErr = err
 
+		if errors.Is(err, ErrNotStored) {
+			// A stored-only client has no upstream to wait for.
+			return zero, err
+		}
 		code, ok := statusOf(err)
 		if ok && !retryableFantraxStatus(code) {
 			return zero, err

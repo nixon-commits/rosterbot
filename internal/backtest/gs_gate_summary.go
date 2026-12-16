@@ -31,6 +31,10 @@ type GateSummary struct {
 	// suppression totals, same as a missing day.
 	DaysStale        int `json:"days_stale,omitempty"`
 	SuppressedStarts int `json:"suppressed_starts"`
+	// StarterDays is how many (pitcher, day) pairs had a probable start before
+	// the gate acted, so it includes the starts that the gate declined.
+	// It is not in the JSON, so the output of backtest --json does not change.
+	StarterDays int `json:"-"`
 	// SuppressedPts is GROSS projected value declined, not a net weekly loss —
 	// see optimizer.GSGateReport.SuppressedPts. The json tag carries that
 	// warning to a reader who only ever sees the wire form, where none of this
@@ -108,6 +112,9 @@ func SummarizeGSGate(st SnapshotStore, dir string, dates []time.Time) GateSummar
 
 		day := GateDay{Date: d}
 		for _, p := range snap.Pitchers {
+			if p.IsStarter || p.GSSuppressed {
+				sum.StarterDays++
+			}
 			if p.GSSuppressed {
 				day.Starts++
 				day.Pts += p.ProjPtsPerGame
