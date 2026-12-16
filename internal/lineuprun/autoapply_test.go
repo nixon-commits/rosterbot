@@ -94,7 +94,7 @@ func TestEmit_AppliesWithConsent(t *testing.T) {
 }
 
 // TestEmit_AnotherLeagueWritesNoLineup joins the two halves of the limit that
-// rosterbot-2d8z.2 removes: the real run target of a second league, with the
+// rosterbot-2d8z.3 removes: the real run target of a second league, with the
 // stored consent of BOTH leagues on, goes through the real Emit.
 func TestEmit_AnotherLeagueWritesNoLineup(t *testing.T) {
 	u := &lineupapi.User{TeamID: "T1", Memberships: []lineupapi.Membership{

@@ -30,7 +30,9 @@ type Config struct {
 	HitterProjection  string
 	PitcherProjection string
 
-	Dates             []time.Time
+	Dates []time.Time
+	// ILSlots and MinorsSlots are used only if the rules of the league do not
+	// give a count. 0 means not set.
 	ILSlots           int
 	MinorsSlots       int
 	GSTrackingEnabled bool // enables GS-budget tracking (optimizer) and gs-check; the real min/max are always fetched live from Fantrax, never guessed

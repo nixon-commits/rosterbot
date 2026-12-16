@@ -1,0 +1,722 @@
+{
+ "responses": [
+  {
+   "data": {
+    "leagueName": "Test League",
+    "sections": [
+     {
+      "blocks": [
+       {
+        "items": [
+         {
+          "label": "Scoring System",
+          "value": "Head-to-Head Points"
+         },
+         {
+          "label": "League ID",
+          "value": "lg-original"
+         }
+        ]
+       }
+      ],
+      "id": "general",
+      "title": "General"
+     },
+     {
+      "blocks": [
+       {
+        "title": "Restrictions",
+        "items": [
+         {
+          "label": "Minimum Total Players",
+          "value": "0"
+         },
+         {
+          "label": "Maximum Total Players",
+          "value": "37"
+         },
+         {
+          "label": "Minimum Active Players",
+          "value": "0"
+         },
+         {
+          "label": "Maximum Active Players",
+          "value": "19"
+         },
+         {
+          "label": "Maximum Bench Players",
+          "value": "18"
+         },
+         {
+          "label": "Maximum Injury Reserve Players",
+          "value": "6"
+         },
+         {
+          "label": "Maximum Minor League Players",
+          "value": "10"
+         },
+         {
+          "label": "Prevent any transaction that would cause a roster to become illegal",
+          "value": "Always"
+         },
+         {
+          "label": "Allow suspended players to be moved to Injured Reserve",
+          "value": "No"
+         },
+         {
+          "label": "Allow players on a bye week to be moved to Injured Reserve",
+          "value": "No"
+         },
+         {
+          "label": "Injured Reserve players count toward roster limitation rules",
+          "value": "No"
+         },
+         {
+          "label": "Only players on the MLB Injured List may be moved to the Injured Reserve slot",
+          "value": "No"
+         },
+         {
+          "label": "Minor League players count toward roster limitation rules",
+          "value": "No"
+         },
+         {
+          "label": "Injured Reserve Enforcement type",
+          "value": "None"
+         },
+         {
+          "label": "Prorate Min/Max according to period length",
+          "value": "Yes"
+         }
+        ]
+       },
+       {
+        "title": "Positions",
+        "items": [],
+        "table": {
+         "columns": [
+          {
+           "label": "Pos"
+          },
+          {
+           "label": "Min Active",
+           "align": "center"
+          },
+          {
+           "label": "Max Active",
+           "align": "center"
+          },
+          {
+           "label": "Total Max",
+           "align": "center"
+          }
+         ],
+         "rows": [
+          [
+           {
+            "short": "C",
+            "text": "Catcher (C)"
+           },
+           {
+            "text": "0"
+           },
+           {
+            "text": "1"
+           },
+           {
+            "text": ""
+           }
+          ],
+          [
+           {
+            "short": "1B",
+            "text": "1st Base (1B)"
+           },
+           {
+            "text": "0"
+           },
+           {
+            "text": "1"
+           },
+           {
+            "text": ""
+           }
+          ],
+          [
+           {
+            "short": "2B",
+            "text": "2nd Base (2B)"
+           },
+           {
+            "text": "0"
+           },
+           {
+            "text": "1"
+           },
+           {
+            "text": ""
+           }
+          ],
+          [
+           {
+            "short": "3B",
+            "text": "3rd Base (3B)"
+           },
+           {
+            "text": "0"
+           },
+           {
+            "text": "1"
+           },
+           {
+            "text": ""
+           }
+          ],
+          [
+           {
+            "short": "SS",
+            "text": "Shortstop (SS)"
+           },
+           {
+            "text": "0"
+           },
+           {
+            "text": "1"
+           },
+           {
+            "text": ""
+           }
+          ],
+          [
+           {
+            "short": "INF",
+            "text": "Infield (INF)"
+           },
+           {
+            "text": "0"
+           },
+           {
+            "text": "1"
+           },
+           {
+            "text": ""
+           }
+          ],
+          [
+           {
+            "short": "OF",
+            "text": "Outfield (OF)"
+           },
+           {
+            "text": "0"
+           },
+           {
+            "text": "4"
+           },
+           {
+            "text": ""
+           }
+          ],
+          [
+           {
+            "short": "UT",
+            "text": "Utility (Any Hitter) (UT)"
+           },
+           {
+            "text": "0"
+           },
+           {
+            "text": "3"
+           },
+           {
+            "text": ""
+           }
+          ],
+          [
+           {
+            "short": "P",
+            "text": "Pitcher (P)"
+           },
+           {
+            "text": "0"
+           },
+           {
+            "text": "6"
+           },
+           {
+            "text": ""
+           }
+          ]
+         ]
+        }
+       },
+       {
+        "title": "Minor League Eligibility Options",
+        "items": [
+         {
+          "label": "Minors roster slot eligibility type",
+          "value": "Simple - only real Minor League players allowed in Minors roster slots"
+         },
+         {
+          "label": "Prevent moving players out of Minors slots",
+          "value": "Never"
+         },
+         {
+          "label": "Minors Enforcement type",
+          "value": "Lock claims and trades"
+         },
+         {
+          "label": "Number of Lineup Periods until Minors Enforcement takes effect",
+          "value": "3"
+         }
+        ]
+       },
+       {
+        "notes": [
+         "<b>Note</b>: If a player does not qualify for any positions based on the above selections, he will qualify at the position(s) played most in the previous MLB season. If he did not play in any MLB games last season, then his default position, plus any other positions in the system, will be used."
+        ],
+        "title": "Position Eligibility",
+        "items": [
+         {
+          "label": "Games needed from <b>previous</b> season for a player to qualify at a specific <b>hitting</b> position",
+          "value": "10"
+         },
+         {
+          "label": "Games needed from <b>current</b> season for a player to qualify at a specific <b>hitting</b> position",
+          "value": "5"
+         },
+         {
+          "label": "Starts needed from <b>previous</b> season for a player to qualify as a <b>Starting Pitcher</b>",
+          "value": "5"
+         },
+         {
+          "label": "Starts needed from <b>current</b> season for a player to qualify as a <b>Starting Pitcher</b>",
+          "value": "3"
+         },
+         {
+          "label": "Relief appearances needed from <b>previous</b> season for a player to qualify as a <b>Relief Pitcher</b>",
+          "value": "8"
+         },
+         {
+          "label": "Relief appearances needed from <b>current</b> season for a player to qualify as a <b>Relief Pitcher</b>",
+          "value": "5"
+         },
+         {
+          "label": "Use Fantrax's default position(s) in addition to any position(s) a player qualifies for based on above criteria",
+          "value": "No"
+         }
+        ]
+       }
+      ],
+      "id": "rosters",
+      "title": "Rosters"
+     },
+     {
+      "blocks": [
+       {
+        "items": [],
+        "table": {
+         "columns": [
+          {
+           "label": "Scoring Group"
+          },
+          {
+           "label": "Scoring Category"
+          },
+          {
+           "label": "Points"
+          }
+         ],
+         "rows": [
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "tooltip": "Given to the hitter to gets caught stealing",
+            "text": "Caught Stealing (CS)"
+           },
+           {
+            "text": "-1"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "text": "Doubles (2B)"
+           },
+           {
+            "text": "2"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "text": "Grounded Into Double Plays (GIDP)"
+           },
+           {
+            "text": "-1"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "tooltip": "This is awarded only to the player who is batting, not pitching",
+            "text": "Hit By Pitches (HBP)"
+           },
+           {
+            "text": "1"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "tooltip": "A hitter gets a single, double, triple and home run in the same game",
+            "text": "Hit For The Cycle (CYC)"
+           },
+           {
+            "text": "50"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "text": "Home Runs (HR)"
+           },
+           {
+            "text": "4"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "text": "RBI (RBI)"
+           },
+           {
+            "text": "1"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "text": "Runs Scored (R)"
+           },
+           {
+            "text": "1"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "text": "Singles (1B)"
+           },
+           {
+            "text": "1"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "text": "Stolen Bases (SB)"
+           },
+           {
+            "text": "4"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "text": "Strikeouts (SO)"
+           },
+           {
+            "text": "-1"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "text": "Triples (3B)"
+           },
+           {
+            "text": "3"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "text": "Walks (BB)"
+           },
+           {
+            "text": "1"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "tooltip": "Doubles + Triples + Home Runs",
+            "text": "Extra Base Hits (XBH)"
+           },
+           {
+            "text": "2"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "tooltip": "Singles + (2 x Doubles) + (3 x Triples) + (4 x Home Runs)",
+            "text": "Total Bases (TB)"
+           },
+           {
+            "text": "1"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "text": "Earned Runs Allowed (ER)"
+           },
+           {
+            "text": "-2"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "text": "Hits Allowed (H)"
+           },
+           {
+            "text": "-1"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "tooltip": "When a pitcher enters a game in a save situation, records at least one out, does not surrender the lead, and does not complete the game.",
+            "text": "Holds (HLD)"
+           },
+           {
+            "text": "2"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "text": "Innings Pitched (IP)"
+           },
+           {
+            "text": "3"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "text": "Losses (L)"
+           },
+           {
+            "text": "0"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "tooltip": "A game in which a pitcher, or pitchers, gives up no hits while pitching at least nine innings",
+            "text": "No Hitters (NH)"
+           },
+           {
+            "text": "25"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "tooltip": "When a pitcher retires each batter on the opposing team during the entire course of a game, which consists of at least nine innings. In a perfect game, no batter reaches any base during the course of the game.",
+            "text": "Perfect Games (PG)"
+           },
+           {
+            "text": "75"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "text": "Quality Starts (QS)"
+           },
+           {
+            "text": "8"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "tooltip": "When the pitcher enters a game where his team is leading, finishes the game without surrendering the lead, is not the winning pitcher, and either (a) the lead was 3 runs or less when the pitcher entered the game; (b) the potential tying run was on base, at bat, or on deck; or (c) the pitcher pitched three or more innings.",
+            "text": "Saves (SV)"
+           },
+           {
+            "text": "8"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "tooltip": "A complete game pitched with no runs allowed.",
+            "text": "Shutouts (SHO)"
+           },
+           {
+            "text": "10"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "text": "Strikeouts Pitched (K)"
+           },
+           {
+            "text": "1"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "text": "Walks Allowed (BB)"
+           },
+           {
+            "text": "-1"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "text": "Wins (W)"
+           },
+           {
+            "text": "5"
+           }
+          ]
+         ]
+        }
+       },
+       {
+        "title": "Team Minimum and Maximum Requirements per Scoring Period",
+        "items": [
+         {
+          "label": "If a maximum has been met or exceeded",
+          "value": "Do nothing."
+         },
+         {
+          "label": "If a minimum has not been met by end of scoring period",
+          "value": "Do nothing."
+         },
+         {
+          "label": "Prorate Min/Max according to period length",
+          "value": "Yes"
+         }
+        ],
+        "table": {
+         "columns": [
+          {
+           "label": "Scoring Category"
+          },
+          {
+           "label": "Min",
+           "align": "center"
+          },
+          {
+           "label": "Max",
+           "align": "center"
+          }
+         ],
+         "rows": [
+          [
+           {
+            "text": "Games Started - Pitching"
+           },
+           {
+            "text": "10"
+           },
+           {
+            "text": "12"
+           }
+          ]
+         ]
+        }
+       },
+       {
+        "title": "Other Scoring Preferences",
+        "items": [
+         {
+          "label": "Score Flex positions by the players' actual positions",
+          "value": "No"
+         },
+         {
+          "label": "Count 0-0 scores as wins, losses or ties",
+          "value": "Yes"
+         },
+         {
+          "html": true,
+          "label": "Stat Correction Handling",
+          "value": "No Official Scoring changes will affect your league beyond the default stat freeze time. Official corrections will be applied to your league if they come in within 7 days (168 hours) after the end of that game. Any Official Scoring changes which come in after this time will not be reflected in your league stats/scores and standings."
+         }
+        ]
+       }
+      ],
+      "id": "scoring",
+      "title": "Scoring"
+     }
+    ]
+   }
+  }
+ ]
+}

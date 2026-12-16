@@ -62,16 +62,16 @@ func ResolveRunTarget(u *User, provenTeam, originalLeague, selected string) (Run
 	}
 	// PROPOSE ONLY, also when the stored consent of this league is on.
 	//
-	// The lineup of another league can be wrong today. fetchSlots
-	// (internal/fantrax/client.go) skips a slot name that it does not know and
-	// reports no error, and the IL and minors slot counts are the values of
-	// the original league. So this does not read the membership's AutoApply.
+	// A run reads the rules of its own league since rosterbot-2d8z.2, and it
+	// stops if the league is not supported. The limit stays because no lineup
+	// was ever written to a real second league, and nothing checks the result
+	// after the write yet.
 	//
-	// rosterbot-2d8z.2 reads those rules for each league, and it removes this
-	// limit: set AutoApply from the membership (User.autoApplyIn) here.
+	// rosterbot-2d8z.3 runs the other leagues and adds that check. It removes
+	// this limit: set AutoApply from the membership (User.autoApplyIn) here.
 	return RunTarget{
 		LeagueID: selected,
 		TeamID:   team,
-		Note:     "a league other than the original one is propose-only until rosterbot-2d8z.2",
+		Note:     "a league other than the original one is propose-only until rosterbot-2d8z.3",
 	}, nil
 }

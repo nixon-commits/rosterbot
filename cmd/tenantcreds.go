@@ -130,6 +130,11 @@ func tenantRunConfig(ctx context.Context, cfg *config.Config, uid lineupapi.User
 	if target.Note != "" {
 		fmt.Fprintf(os.Stderr, "tenant %s: %s; proposing only\n", uid, target.Note)
 	}
+	if target.LeagueID != cfg.LeagueID {
+		// These counts come from the environment and belong to the original
+		// league. An unknown count is better than the count of another league.
+		cfg.ILSlots, cfg.MinorsSlots = 0, 0
+	}
 	cfg.LeagueID, cfg.TeamID, cfg.AutoApply = target.LeagueID, target.TeamID, target.AutoApply
 	if u != nil {
 		// The projection choices ride the same read. On the error path above

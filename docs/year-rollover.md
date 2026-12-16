@@ -54,7 +54,7 @@ FANTRAX_LEAGUE_ID=<new-id> go run . optimize --dry-run --no-cache
 
 ### 2. Check the league settings
 
-1. Compare the IL and minors slot counts in the Fantrax league settings with `FANTRAX_IL_SLOTS` and `FANTRAX_MINORS_SLOTS`.
+1. Compare the IL and minors slot counts in the Fantrax league settings with `FANTRAX_IL_SLOTS` and `FANTRAX_MINORS_SLOTS`. Each run reads these counts from the league, and uses the environment values only if the league does not give them.
 2. Compare the number of scoring periods and the playoff rounds with last season. A different period count alone needs no code change. See "Schedule shape" below.
 
 ### 3. Update the deployment

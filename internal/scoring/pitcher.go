@@ -29,19 +29,16 @@ type PitcherLine struct {
 // ApplyHitter, it does no per-game normalization — divide by games for a
 // per-game value. Stats with no configured weight are skipped.
 func ApplyPitcher(l PitcherLine, w Weights) float64 {
-	statMap := map[string]float64{
+	return apply(pitcherStats(l), w)
+}
+
+// pitcherStats maps each category that ApplyPitcher scores to its count.
+func pitcherStats(l PitcherLine) map[string]float64 {
+	return map[string]float64{
 		"IP": l.IP, "K": l.K, "BB": l.BB, "H": l.H,
 		"ER": l.ER, "HR": l.HR, "W": l.W, "L": l.L,
 		"QS": l.QS, "SV": l.SV, "HLD": l.HLD, "BS": l.BS,
 		"HBP": l.HBP, "WP": l.WP, "BK": l.BK,
 		"CG": l.CG, "SHO": l.SHO, "PKO": l.PKO,
 	}
-
-	var total float64
-	for stat, val := range statMap {
-		if pts, ok := w[stat]; ok {
-			total += val * pts
-		}
-	}
-	return total
 }

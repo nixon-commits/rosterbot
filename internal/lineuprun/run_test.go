@@ -37,6 +37,11 @@ type fakeLineupClient struct {
 	seasonStart, seasonEnd time.Time
 	period                 fantrax.DailyPeriod // DailyPeriodFor's answer for every date
 
+	// rulesErr makes each read of the slots and the weights fail, as a league
+	// that is not supported does. counts is what GetFullRoster reports.
+	rulesErr error
+	counts   fantrax.SlotCounts
+
 	// extraSlots are hitter slots beyond the one UT. A player can only be in an
 	// illegal slot if the league defines that slot and it is not UT, which
 	// accepts every hitter.
@@ -74,19 +79,19 @@ func (f *fakeLineupClient) GetPitcherRoster() ([]fantrax.Player, error) {
 	return f.copyOf(f.pitchers), nil
 }
 func (f *fakeLineupClient) GetFullRoster() ([]fantrax.Player, fantrax.SlotCounts, error) {
-	return append(f.copyOf(f.hitters), f.copyOf(f.pitchers)...), fantrax.SlotCounts{}, nil
+	return append(f.copyOf(f.hitters), f.copyOf(f.pitchers)...), f.counts, nil
 }
 func (f *fakeLineupClient) GetActiveSlots() ([]fantrax.Slot, error) {
-	return append([]fantrax.Slot{{PosID: "014", PosName: "UT"}}, f.extraSlots...), nil
+	return append([]fantrax.Slot{{PosID: "014", PosName: "UT"}}, f.extraSlots...), f.rulesErr
 }
 func (f *fakeLineupClient) GetPitcherSlots() ([]fantrax.Slot, error) {
-	return []fantrax.Slot{{PosID: "017", PosName: "P"}}, nil
+	return []fantrax.Slot{{PosID: "017", PosName: "P"}}, f.rulesErr
 }
 func (f *fakeLineupClient) GetScoringWeights() (fantrax.ScoringWeights, error) {
-	return fantrax.ScoringWeights{"HR": 4}, nil
+	return fantrax.ScoringWeights{"HR": 4, "CYC": 50}, f.rulesErr
 }
 func (f *fakeLineupClient) GetPitcherScoringWeights() (fantrax.ScoringWeights, error) {
-	return fantrax.ScoringWeights{"SO": 1}, nil
+	return fantrax.ScoringWeights{"SO": 1}, f.rulesErr
 }
 func (f *fakeLineupClient) GetCurrentPeriod() (fantrax.DailyPeriod, error) { return 1, nil }
 func (f *fakeLineupClient) GetMatchupWeekBounds(_, _ time.Time) (time.Time, time.Time, error) {

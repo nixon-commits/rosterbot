@@ -37,6 +37,44 @@ func myLeagues(ctx context.Context) ([]fantrax.AccountLeague, error) {
 	return fantrax.FetchAccountLeagues(ctx, &auth_client.Client{})
 }
 
+// leagueRulesTimeout bounds all the rule reads of one connect together.
+const leagueRulesTimeout = 60 * time.Second
+
+// leagueRules reads the rules of one league with the current session. It has
+// the cookie check of myLeagues, for the same reason.
+func leagueRules(ctx context.Context, leagueID string) (fantrax.LeagueRules, error) {
+	if os.Getenv("FANTRAX_COOKIES") == "" {
+		return fantrax.LeagueRules{}, errors.New("no installed Fantrax session")
+	}
+	return fantrax.FetchLeagueRules(ctx, &auth_client.Client{}, leagueID)
+}
+
+// checkSupport puts into each claim whether RosterBot supports that league.
+//
+// A league that is not supported is still recorded, so the user can see the
+// reason. A league whose rules could not be read gets no answer: "not
+// supported" would then be a guess.
+func (p provenRun) checkSupport(claims []lineupapi.Membership) {
+	c := p.run
+	ctx, cancel := context.WithTimeout(c.ctx, leagueRulesTimeout)
+	defer cancel()
+	for i, m := range claims {
+		r, err := c.rules(ctx, m.LeagueID)
+		if err != nil {
+			fmt.Fprintf(c.w(), "connect leagues: could not read the rules of %s (%q): %v\n",
+				m.LeagueID, m.DisplayName, err)
+			continue
+		}
+		s := &lineupapi.LeagueSupport{Supported: r.Err() == nil,
+			Reason: strings.Join(r.Unsupported, "; "), CheckedAt: c.now().UTC()}
+		if !s.Supported {
+			fmt.Fprintf(c.w(), "connect leagues: %s (%q) is not supported: %s\n",
+				m.LeagueID, m.DisplayName, s.Reason)
+		}
+		claims[i].Support = s
+	}
+}
+
 // recordLeagues stores every baseball league of the account as a membership,
 // the original league included (rosterbot-2d8z.1.1).
 //
@@ -72,6 +110,8 @@ func (p provenRun) recordLeagues(original teamProof) {
 	for _, s := range skipped {
 		fmt.Fprintf(c.w(), "connect leagues: skipped %s\n", s)
 	}
+
+	p.checkSupport(claims)
 
 	added := 0
 	var taken []string

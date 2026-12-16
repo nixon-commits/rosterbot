@@ -169,7 +169,7 @@ func ParseAccountLeagues(body []byte) ([]AccountLeague, error) {
 //
 // It does not check the scoring format. A league that is not a points league
 // is found here and marked as not supported later, when its rules are read
-// (rosterbot-2d8z.2).
+// (ParseLeagueRules).
 func BaseballLeagues(all []AccountLeague) []AccountLeague {
 	var out []AccountLeague
 	for _, l := range all {

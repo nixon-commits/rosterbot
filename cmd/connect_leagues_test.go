@@ -374,3 +374,69 @@ func TestMyLeagues_SendsTheInstalledSession(t *testing.T) {
 		t.Errorf("got %+v, %v; want lg1", got, err)
 	}
 }
+
+// Connect stores for each league if RosterBot supports it. A league that could
+// not be read gets no answer, because "no" would be a guess.
+func TestConnectTenant_RecordsIfALeagueIsSupported(t *testing.T) {
+	conns, out := pendingConn(t), &bytes.Buffer{}
+	d := postAuthDeps(t, conns, &memFeed{}, out)
+	d.leagues = accountLeagues(mlb("lg1", "tenant-team"), mlb("lg2", "tm2"), mlb("lg3", "tm3"))
+	d.rules = func(_ context.Context, id string) (fantrax.LeagueRules, error) {
+		switch id {
+		case "lg2":
+			return fantrax.LeagueRules{LeagueID: id, Unsupported: []string{"one reason", "another"}}, nil
+		case "lg3":
+			return fantrax.LeagueRules{}, errors.New("fantrax 524")
+		}
+		return fantrax.LeagueRules{LeagueID: id}, nil
+	}
+
+	if err := connectTenant(context.Background(), "alice", d); err != nil {
+		t.Fatalf("connectTenant: %v", err)
+	}
+	now := d.now()
+	want := []*lineupapi.LeagueSupport{
+		{Supported: true, CheckedAt: now},
+		{Supported: false, Reason: "one reason; another", CheckedAt: now},
+		nil,
+	}
+	if len(conns.memberships) != len(want) {
+		t.Fatalf("memberships = %+v, want every league recorded", conns.memberships)
+	}
+	for i, m := range conns.memberships {
+		if !reflect.DeepEqual(m.Support, want[i]) {
+			t.Errorf("%s: support = %+v, want %+v", m.LeagueID, m.Support, want[i])
+		}
+	}
+	for _, s := range []string{"lg2", "one reason", "lg3", "fantrax 524"} {
+		if !strings.Contains(out.String(), s) {
+			t.Errorf("the run log does not have %q:\n%s", s, out)
+		}
+	}
+	if got := lastPut(t, conns); got.Status != lineupapi.ConnVerified {
+		t.Errorf("status = %q, want verified", got.Status)
+	}
+}
+
+// All the rule reads share one limit, so an account with many leagues cannot
+// hold the task.
+func TestConnectTenant_TheRuleReadsAreBounded(t *testing.T) {
+	conns := pendingConn(t)
+	d := postAuthDeps(t, conns, &memFeed{}, &bytes.Buffer{})
+	d.leagues = accountLeagues(mlb("lg1", "tenant-team"), mlb("lg2", "tm2"))
+	var deadlines []time.Time
+	d.rules = func(ctx context.Context, id string) (fantrax.LeagueRules, error) {
+		dl, ok := ctx.Deadline()
+		if !ok {
+			t.Errorf("%s: no deadline", id)
+		}
+		deadlines = append(deadlines, dl)
+		return fantrax.LeagueRules{LeagueID: id}, nil
+	}
+	if err := connectTenant(context.Background(), "alice", d); err != nil {
+		t.Fatal(err)
+	}
+	if len(deadlines) != 2 || !deadlines[0].Equal(deadlines[1]) {
+		t.Errorf("deadlines = %v, want one shared by both leagues", deadlines)
+	}
+}

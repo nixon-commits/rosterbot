@@ -101,7 +101,7 @@ func TestResolveRunTarget_SecondLeagueUsesItsOwnTeam(t *testing.T) {
 	}
 }
 
-// Until rosterbot-2d8z.2, a run for another league only proposes, whatever the
+// Until rosterbot-2d8z.3, a run for another league only proposes, whatever the
 // stored consent of that league or of the original league is.
 func TestResolveRunTarget_SecondLeagueOnlyProposes(t *testing.T) {
 	for _, orig := range []bool{false, true} {

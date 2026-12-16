@@ -102,6 +102,9 @@ func postAuthDeps(t *testing.T, conns *postAuthConns, feed *memFeed, out *bytes.
 		leagues: func(context.Context) ([]fantrax.AccountLeague, error) {
 			return []fantrax.AccountLeague{{LeagueID: "lg1", LeagueName: "Dynasty One", TeamID: "tenant-team", Sport: fantrax.SportMLB}}, nil
 		},
+		rules: func(context.Context, string) (fantrax.LeagueRules, error) {
+			return fantrax.LeagueRules{}, errors.New("no rules in this test")
+		},
 		feed: feed,
 		push: func(string) { t.Error("a post-auth failure pushed to the operator's phone") },
 		out:  out,

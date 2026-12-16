@@ -85,11 +85,11 @@ type Inputs struct {
 // several hundred ms each. Three things make it safe:
 //
 //   - *fantrax.Client's auth_client embeds an http.Client and otherwise holds
-//     read-only fields; the three in-memory memos it does keep (league info,
-//     matchups, period→date map) are each mutex-guarded. The league-info guard
-//     was added for exactly this change — four of these six fetches share that
-//     memo, so before it a cold-cache concurrent run raced on the pointer.
-//   - the file cache writes one file per key and these are eight distinct keys.
+//     read-only fields; the three in-memory memos it does keep (league rules,
+//     matchups, period→date map) are each mutex-guarded. Four of
+//     these six reads share the league rules, and the lock spans that request,
+//     so they send one request together.
+//   - the file cache writes one file per key and no two of these reads write the same key.
 //   - every log line and the phase completion are emitted after the group
 //     joins, in the original fixed order, so terminal output does not depend on
 //     which response lands first.

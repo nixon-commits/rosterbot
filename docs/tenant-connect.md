@@ -52,7 +52,16 @@ The line `connect leagues: N on the account, …` prints on every run that got a
 - With no selection, the target is the original league, with the team that connect proved. Each schedule uses this. The command string of a run does not name a league, because `JOB_SCHEDULES` and opsalert match that string.
 - `ROSTERBOT_LEAGUE_ID` selects another league. No schedule and no API route sets it. The team comes from the stored membership. If there is none, or the profile cannot be read, the run stops. It never uses the original league instead.
 - Only `optimize` accepts another league (`checkRunLeague`). The other commands write reports about the complete league, and those stay on the original one. `optimize` does not capture trade offers for another league.
-- **A run for another league only proposes, also when its stored consent is on.** `fetchSlots` skips a slot name that it does not know, so the lineup could be wrong. `rosterbot-2d8z.2` removes this limit in `ResolveRunTarget`.
+- **A run for another league only proposes, also when its stored consent is on.** A run reads the rules of its own league, but no lineup was ever written to a real second league, and nothing checks the result of a write. `rosterbot-2d8z.3` adds that check and removes this limit in `ResolveRunTarget`.
+
+**Each league has its own rules (rosterbot-2d8z.2).** `fantrax.LeagueRules` (`internal/fantrax/league_rules.go`) holds the weights, the active slots, and the IL and minors counts. The source is the `getLeagueRules` request, which needs a signed-in user. The league id in the URL decides which league the answer is for. Fantrax ignores the one in the message, so the parser checks the id in the answer.
+
+- A league is not supported if its type is not "Head-to-Head Points", if a category with points or a slot with places is not known, if one category has different points, or if it allows fewer active players than it has slots. The parser collects each reason.
+- A run for a league that is not supported stops before it proposes or writes.
+- Connect reads the rules of each league and stores the answer in `Membership.Support`. `GET /v1/memberships` shows it as `supported`, `unsupported_reason` and `rules_checked_at`. The three are absent if no connect read the rules yet. If a later read fails, the last answer stays. The API cannot reach Fantrax, so the answer changes only at the next connect. A run does not use it: each run reads the rules itself.
+- `FANTRAX_IL_SLOTS` and `FANTRAX_MINORS_SLOTS` are used for the original league only, and only if its rules do not give a count.
+- Some categories that the code scores have no projection (`scoring.NotProjected`). They do not stop a run. The run prints `Scored but not projected:` with their names.
+- The limits for games started are not in `LeagueRules`. `GetGSLimits` reads them for each team and period. A limit for another category, such as innings, is not read.
 
 **Consent of the original league.** Connect used to store `auto_apply` false for it, which was not the user's choice. `Membership.ConsentRecorded` separates the two meanings of a stored false:
 

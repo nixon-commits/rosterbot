@@ -1,0 +1,291 @@
+{
+ "responses": [
+  {
+   "data": {
+    "leagueName": "Test League",
+    "sections": [
+     {
+      "blocks": [
+       {
+        "items": [
+         {
+          "label": "Scoring System",
+          "value": "Head-to-Head Points"
+         },
+         {
+          "label": "League ID",
+          "value": "lg-second"
+         }
+        ]
+       }
+      ],
+      "id": "general",
+      "title": "General"
+     },
+     {
+      "id": "rosters",
+      "title": "Rosters",
+      "blocks": [
+       {
+        "title": "Restrictions",
+        "items": [
+         {
+          "label": "Maximum Active Players",
+          "value": "9"
+         },
+         {
+          "label": "Maximum Injury Reserve Players",
+          "value": "2"
+         },
+         {
+          "label": "Maximum Minor League Players",
+          "value": "0"
+         }
+        ]
+       },
+       {
+        "title": "Positions",
+        "items": [],
+        "table": {
+         "columns": [
+          {
+           "label": "Pos"
+          },
+          {
+           "label": "Min Active"
+          },
+          {
+           "label": "Max Active"
+          },
+          {
+           "label": "Total Max"
+          }
+         ],
+         "rows": [
+          [
+           {
+            "short": "C",
+            "text": "Catcher (C)"
+           },
+           {
+            "text": "0"
+           },
+           {
+            "text": "1"
+           },
+           {
+            "text": ""
+           }
+          ],
+          [
+           {
+            "short": "SS",
+            "text": "Shortstop (SS)"
+           },
+           {
+            "text": "0"
+           },
+           {
+            "text": "1"
+           },
+           {
+            "text": ""
+           }
+          ],
+          [
+           {
+            "short": "OF",
+            "text": "Outfield (OF)"
+           },
+           {
+            "text": "0"
+           },
+           {
+            "text": "2"
+           },
+           {
+            "text": ""
+           }
+          ],
+          [
+           {
+            "short": "UT",
+            "text": "Utility (Any Hitter) (UT)"
+           },
+           {
+            "text": "0"
+           },
+           {
+            "text": "1"
+           },
+           {
+            "text": ""
+           }
+          ],
+          [
+           {
+            "short": "SP",
+            "text": "Starting Pitcher (SP)"
+           },
+           {
+            "text": "0"
+           },
+           {
+            "text": "2"
+           },
+           {
+            "text": ""
+           }
+          ],
+          [
+           {
+            "short": "RP",
+            "text": "Relief Pitcher (RP)"
+           },
+           {
+            "text": "0"
+           },
+           {
+            "text": "1"
+           },
+           {
+            "text": ""
+           }
+          ],
+          [
+           {
+            "short": "P",
+            "text": "Pitcher (P)"
+           },
+           {
+            "text": "0"
+           },
+           {
+            "text": "1"
+           },
+           {
+            "text": ""
+           }
+          ]
+         ]
+        }
+       }
+      ]
+     },
+     {
+      "id": "scoring",
+      "title": "Scoring",
+      "blocks": [
+       {
+        "items": [],
+        "table": {
+         "columns": [
+          {
+           "label": "Scoring Group"
+          },
+          {
+           "label": "Scoring Category"
+          },
+          {
+           "label": "Points"
+          }
+         ],
+         "rows": [
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "text": "Singles (1B)"
+           },
+           {
+            "text": "0.5"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "text": "Home Runs (HR)"
+           },
+           {
+            "text": "6"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "text": "Walks (BB)"
+           },
+           {
+            "text": "0.25"
+           }
+          ],
+          [
+           {
+            "text": "Hitting"
+           },
+           {
+            "text": "Strikeouts (SO)"
+           },
+           {
+            "text": "-0.5"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "text": "Innings Pitched (IP)"
+           },
+           {
+            "text": "1"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "text": "Strikeouts Pitched (K)"
+           },
+           {
+            "text": "2"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "text": "Earned Runs Allowed (ER)"
+           },
+           {
+            "text": "-1.5"
+           }
+          ],
+          [
+           {
+            "text": "Pitching"
+           },
+           {
+            "text": "Saves (SV)"
+           },
+           {
+            "text": "0"
+           }
+          ]
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

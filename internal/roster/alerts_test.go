@@ -8,7 +8,7 @@ import (
 
 // openSlots returns slot counts with plenty of room so alerts aren't suppressed.
 func openSlots() fantrax.SlotCounts {
-	return fantrax.SlotCounts{ILUsed: 0, ILCapacity: 5, MinorsUsed: 0, MinorsCapacity: 5}
+	return fantrax.SlotCounts{ILUsed: 0, ILCapacity: new(5), MinorsUsed: 0, MinorsCapacity: new(5)}
 }
 
 func TestCheckRoster_HealthyInIL(t *testing.T) {
@@ -105,7 +105,7 @@ func TestCheckRoster_ILFull_SuppressesAlert(t *testing.T) {
 		{ID: "p1", Name: "Hurt Active", Status: "Active", IsInjured: true},
 	}
 	// IL is full across all players (hitters + pitchers).
-	counts := fantrax.SlotCounts{ILUsed: 6, ILCapacity: 6, MinorsUsed: 0, MinorsCapacity: 10}
+	counts := fantrax.SlotCounts{ILUsed: 6, ILCapacity: new(6), MinorsUsed: 0, MinorsCapacity: new(10)}
 	alerts := CheckRoster(players, counts)
 	if len(alerts) != 0 {
 		t.Errorf("expected 0 alerts when IL is full, got %d", len(alerts))
@@ -120,7 +120,7 @@ func TestCheckRoster_MinorsFull_SuppressesAlert(t *testing.T) {
 		{ID: "p1", Name: "Minor on Reserve", Status: "Reserve", InMinors: true},
 	}
 	// Minors is full across all players (hitters + pitchers).
-	counts := fantrax.SlotCounts{ILUsed: 0, ILCapacity: 6, MinorsUsed: 10, MinorsCapacity: 10}
+	counts := fantrax.SlotCounts{ILUsed: 0, ILCapacity: new(6), MinorsUsed: 10, MinorsCapacity: new(10)}
 	alerts := CheckRoster(players, counts)
 	if len(alerts) != 0 {
 		t.Errorf("expected 0 alerts when Minors is full, got %d", len(alerts))
@@ -135,12 +135,27 @@ func TestCheckRoster_SlotsFull_StillAlertsOnWrongDirection(t *testing.T) {
 	players := []fantrax.Player{
 		{ID: "p1", Name: "IL Healthy", Status: "Injured Reserve", IsInjured: false},
 	}
-	counts := fantrax.SlotCounts{ILUsed: 6, ILCapacity: 6, MinorsUsed: 10, MinorsCapacity: 10}
+	counts := fantrax.SlotCounts{ILUsed: 6, ILCapacity: new(6), MinorsUsed: 10, MinorsCapacity: new(10)}
 	alerts := CheckRoster(players, counts)
 	if len(alerts) != 1 {
 		t.Fatalf("expected 1 alert, got %d", len(alerts))
 	}
 	if alerts[0].Type != HealthyInIL {
 		t.Errorf("expected %s, got %s", HealthyInIL, alerts[0].Type)
+	}
+}
+
+// An unknown count is not a full one, so the alert is sent. A league with no IL
+// slots is always full: there is no slot to move the player to.
+func TestCheckRoster_UnknownAndZeroCapacity(t *testing.T) {
+	players := []fantrax.Player{
+		{ID: "p1", Name: "Hurt", Status: "Active", IsInjured: true},
+		{ID: "p2", Name: "Sent Down", Status: "Reserve", InMinors: true},
+	}
+	if got := CheckRoster(players, fantrax.SlotCounts{ILUsed: 3, MinorsUsed: 3}); len(got) != 2 {
+		t.Errorf("unknown: %d alerts, want 2", len(got))
+	}
+	if got := CheckRoster(players, fantrax.SlotCounts{ILCapacity: new(0), MinorsCapacity: new(0)}); len(got) != 0 {
+		t.Errorf("no such slots: %d alerts, want 0", len(got))
 	}
 }

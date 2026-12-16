@@ -1,7 +1,6 @@
 package fantrax
 
 import (
-	"fmt"
 	"strconv"
 	"time"
 
@@ -148,31 +147,6 @@ func (c *Client) seasonYear() int {
 func cached[T any](c *Client, key string, tier cacheTier, fetch func() (T, error)) (T, error) {
 	return cache.GetOrFetch(c.cacheDir, key, tier.duration(), fetch)
 }
-
-// cachedRules is cached for the league rules: the slots and the weights. An
-// empty result is an error, with or without a cache, and it never replaces the
-// last good copy (see cache.FileCache.GetKeepLast).
-//
-// Empty rules are not a small defect. With no weights, every player is worth
-// zero. With no slots, there is no lineup. Since 2026-12-15, Fantrax refuses
-// getLeagueInfo with HTTP status 200, which gave exactly these values.
-func cachedRules[T any](c *Client, key string, size func(T) int, fetch func() (T, error)) (T, error) {
-	checked := func() (T, error) {
-		v, err := fetch()
-		if err == nil && size(v) == 0 {
-			err = fmt.Errorf("league %s: Fantrax gave no values for %s", c.leagueID, key)
-		}
-		return v, err
-	}
-	if c.cacheDir == "" {
-		return checked()
-	}
-	return cache.New[T](c.cacheDir, tierStable.duration()).
-		GetKeepLast(key, func(v T) bool { return size(v) > 0 }, checked)
-}
-
-func slotCount(s []Slot) int           { return len(s) }
-func weightCount(w ScoringWeights) int { return len(w) }
 
 // periodCacheKey is the single answer to "where does this per-period snapshot
 // live, and how long does it keep?" — the one place a per-period key is built.
