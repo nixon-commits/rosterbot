@@ -58,7 +58,13 @@ type Sources struct {
 	SnapshotDir   string
 	Runs          Runs
 	Notifications lineupapi.NotificationStore
-	Markers       lineupapi.InfraLister
+	// Lister counts the objects under a prefix of the deployed bucket. It is
+	// nil for local stores.
+	Lister lineupapi.InfraLister
+	// RunsPrefix and FeedPrefix are the prefixes behind Runs and Notifications.
+	// Their readers drop an object that they cannot read, with no error, so the
+	// review counts the objects to find out how many records are absent.
+	RunsPrefix, FeedPrefix string
 }
 
 // Options selects the season and its windows.
@@ -131,8 +137,8 @@ func Build(ctx context.Context, src Sources, o Options) Review {
 	var feed feed
 	var runs ledger
 	var wg sync.WaitGroup
-	wg.Go(func() { feed = loadFeed(ctx, src.Notifications, r.From, r.Through) })
-	wg.Go(func() { runs = loadRuns(ctx, src.Runs, r.From, r.Through) })
+	wg.Go(func() { feed = loadFeed(ctx, src, r.From, r.Through) })
+	wg.Go(func() { runs = loadRuns(ctx, src, r.From, r.Through) })
 	wg.Go(func() { r.Efficiency = buildEfficiency(src, season, o.TeamID, r.From, r.Through) })
 	wg.Go(func() { r.Projections = buildProjections(src.Grades, r.From, r.Through, o.CaptureSplit) })
 	wg.Wait()
@@ -144,7 +150,7 @@ func Build(ctx context.Context, src Sources, o Options) Review {
 	}
 	r.Gate = buildGate(src, feed, gateFrom, r.Through)
 	r.Cadence = buildCadence(runs, feed, season, o.TeamID)
-	r.Operations = buildOperations(ctx, src.Markers, runs, feed, r.From, r.Through, o.Now)
+	r.Operations = buildOperations(ctx, src.Lister, runs, feed, r.From, r.Through, o.Now)
 	return r
 }
 

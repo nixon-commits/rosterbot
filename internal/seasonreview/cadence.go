@@ -21,6 +21,7 @@ const readLimit = 100_000
 type feed struct {
 	missing   string
 	truncated bool
+	unread    int // stored records that the reader did not return
 	records   []lineupapi.Notification
 }
 
@@ -28,18 +29,35 @@ type feed struct {
 type ledger struct {
 	missing   string
 	truncated bool
+	unread    int
 	records   []lineupapi.Run
 }
 
-func loadFeed(ctx context.Context, st lineupapi.NotificationStore, from, through time.Time) feed {
+// stored counts the objects under prefix, or returns 0 when it cannot know.
+func stored(ctx context.Context, l lineupapi.InfraLister, prefix string) int {
+	if l == nil || prefix == "" {
+		return 0
+	}
+	got, err := l.ListPrefix(ctx, prefix)
+	if err != nil {
+		return 0
+	}
+	return got.Objects
+}
+
+func loadFeed(ctx context.Context, src Sources, from, through time.Time) feed {
+	st := src.Notifications
 	if st == nil {
 		return feed{missing: "no notification store is configured"}
 	}
+	// The count comes first, so a record that a job writes during the read
+	// cannot look like a lost one.
+	want := stored(ctx, src.Lister, src.FeedPrefix)
 	all, err := st.List(ctx, readLimit)
 	if err != nil {
 		return feed{missing: fmt.Sprintf("the notification feed could not be read: %v", err)}
 	}
-	f := feed{truncated: len(all) >= readLimit}
+	f := feed{truncated: len(all) >= readLimit, unread: max(0, want-len(all))}
 	for _, n := range all {
 		if inWindow(utcDay(n.CreatedAt), from, through) {
 			f.records = append(f.records, n)
@@ -51,15 +69,17 @@ func loadFeed(ctx context.Context, st lineupapi.NotificationStore, from, through
 	return f
 }
 
-func loadRuns(ctx context.Context, st Runs, from, through time.Time) ledger {
+func loadRuns(ctx context.Context, src Sources, from, through time.Time) ledger {
+	st := src.Runs
 	if st == nil {
 		return ledger{missing: "no run ledger is configured"}
 	}
+	want := stored(ctx, src.Lister, src.RunsPrefix)
 	all, err := st.List(ctx, readLimit)
 	if err != nil {
 		return ledger{missing: fmt.Sprintf("the run ledger could not be read: %v", err)}
 	}
-	l := ledger{truncated: len(all) >= readLimit}
+	l := ledger{truncated: len(all) >= readLimit, unread: max(0, want-len(all))}
 	for _, r := range all {
 		if inWindow(utcDay(r.StartedAt), from, through) {
 			l.records = append(l.records, r)
@@ -76,6 +96,9 @@ func loadRuns(ctx context.Context, st Runs, from, through time.Time) ledger {
 type Cadence struct {
 	Missing     string
 	FeedMissing string
+	// UnreadRuns and UnreadFeed are stored records that could not be read. They
+	// are for the complete store, because the date of such a record is not known.
+	UnreadRuns, UnreadFeed int
 
 	Regimes []Regime
 	// IdleDays is how many days with a lineup run are left out because the
@@ -147,7 +170,7 @@ func hourlyRun(r lineupapi.Run) bool {
 const outcomeOffSeason = "off_season"
 
 func buildCadence(l ledger, f feed, s season, teamID string) Cadence {
-	c := Cadence{Missing: l.missing, FeedMissing: f.missing}
+	c := Cadence{Missing: l.missing, FeedMissing: f.missing, UnreadRuns: l.unread, UnreadFeed: f.unread}
 	if c.Missing != "" {
 		return c
 	}

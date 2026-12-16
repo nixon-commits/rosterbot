@@ -30,6 +30,13 @@ func (d *doc) table(head []string, rows [][]string) {
 // absent is the one form in which a section says that it has no data.
 func (d *doc) absent(what, why string) { d.p("**%s: no data.** Reason: %s.", what, why) }
 
+// unread says that a count is low because the store did not give each record.
+func (d *doc) unread(n int, what string) {
+	if n > 0 {
+		d.p("**%d stored %s record(s) could not be read**, so the counts can be low. Run the command again.", n, what)
+	}
+}
+
 func (d *doc) decision() { d.p("**Decision:** (to write)") }
 
 // Render writes the review as markdown.
@@ -237,6 +244,8 @@ func (d *doc) cadence(c Cadence) {
 	d.p("**Window:** %s to %s. **Sample:** %s scheduled lineup runs on %d days with a matchup. %d day(s) with no matchup are left out. "+
 		"**Source:** the run ledger for runs, the activity feed for pushes.",
 		c.Regimes[0].First, c.Regimes[len(c.Regimes)-1].Last, num(float64(runs)), days, c.IdleDays)
+	d.unread(c.UnreadRuns, "run")
+	d.unread(c.UnreadFeed, "notification")
 	if c.CalendarNote != "" {
 		d.p("%s", c.CalendarNote)
 	}
@@ -310,6 +319,7 @@ func (d *doc) operations(o Operations) {
 			num(float64(o.Runs)), o.FirstRun, o.LastRun,
 			o.Failed, 100*float64(o.Failed)/float64(o.Runs), counts(o.FailedByMonth), counts(o.FailedByJob),
 			o.OffSeason, o.Unfinished)
+		d.unread(o.UnreadRuns, "run")
 		if o.RunsTruncated {
 			d.p("**The ledger read stopped at %s records**, so the oldest runs are not counted.", num(readLimit))
 		}
@@ -319,6 +329,7 @@ func (d *doc) operations(o Operations) {
 	} else {
 		d.p("- **%s notifications** in the feed. By kind: %s.\n- %d of them are stale-cache warnings.",
 			num(float64(o.Notifications)), counts(o.ByKind), o.StaleCache)
+		d.unread(o.UnreadFeed, "notification")
 		if o.FeedTruncated {
 			d.p("**The feed read stopped at %s records**, so the oldest records are not counted.", num(readLimit))
 		}

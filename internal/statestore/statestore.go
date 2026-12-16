@@ -380,6 +380,14 @@ func (s *Selector) NotificationHistory() (lineupapi.NotificationStore, error) {
 		func(dir string) lineupapi.NotificationStore { return lineupapi.NewFileNotificationStore(dir) })
 }
 
+// HistoryPrefixes are the bucket prefixes that RunHistory and
+// NotificationHistory read. With Listing, a caller can count what is stored and
+// compare that with the records it got, because both readers drop an object
+// that they cannot read.
+func (s *Selector) HistoryPrefixes() (runs, notifications string) {
+	return s.prefixFor(runLedgerArtifact), s.prefixFor(notificationArtifact)
+}
+
 // Listing returns a lister that gives counts and dates for one prefix of the
 // state bucket, and no object bodies. It returns nil in local mode, where the
 // only prefix that needs it (opsalert/) has no directory.

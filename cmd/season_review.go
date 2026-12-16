@@ -178,8 +178,9 @@ func seasonReviewSources(season int, teamID string) (seasonreview.Sources, error
 	if src.Notifications, err = st.NotificationHistory(); err != nil {
 		return fail("notification feed", err)
 	}
-	if src.Markers, err = st.Listing(); err != nil {
+	if src.Lister, err = st.Listing(); err != nil {
 		return fail("bucket listing", err)
 	}
+	src.RunsPrefix, src.FeedPrefix = st.HistoryPrefixes()
 	return src, nil
 }

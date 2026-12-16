@@ -191,7 +191,7 @@ func fixture(t *testing.T) (Sources, string) {
 	put("n6", "2026-07-08T16:01:00Z", "alert", "⚠️ Stale cache", "old", "")
 	src.Notifications = fw
 
-	src.Markers = fakeLister{"opsalert/task/": 2, "opsalert/heartbeat/": 1}
+	src.Lister = fakeLister{"opsalert/task/": 2, "opsalert/heartbeat/": 1}
 	return src, root
 }
 
@@ -369,6 +369,23 @@ func TestBuild_Operations(t *testing.T) {
 	}
 	if o.MarkersMissing != "" || len(o.Markers) != 4 || o.Markers[0].N != 2 {
 		t.Errorf("markers = %+v (%s)", o.Markers, o.MarkersMissing)
+	}
+}
+
+// The readers of the ledger and the feed drop an object that they cannot read,
+// with no error. Seen on 2026-12-15: a bad connection lost 8 of 2,702 runs.
+func TestBuild_UnreadRecordsAreReported(t *testing.T) {
+	src, _ := fixture(t)
+	src.RunsPrefix, src.FeedPrefix = "runledger/user=u/", "notifications/user=u/"
+	src.Lister = fakeLister{src.RunsPrefix: 13, src.FeedPrefix: 6} // 10 runs and 6 records are read
+	r := Build(context.Background(), src, options())
+	if r.Operations.UnreadRuns != 3 || r.Cadence.UnreadRuns != 3 || r.Operations.UnreadFeed != 0 {
+		t.Errorf("unread runs %d and %d, feed %d, want 3, 3 and 0", r.Operations.UnreadRuns, r.Cadence.UnreadRuns, r.Operations.UnreadFeed)
+	}
+	var b strings.Builder
+	must(t, Render(&b, r))
+	if n := strings.Count(b.String(), "**3 stored run record(s) could not be read**"); n != 2 {
+		t.Errorf("the document reports the loss %d times, want it in sections 5 and 6", n)
 	}
 }
 

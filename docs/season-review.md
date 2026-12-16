@@ -51,6 +51,7 @@ A section with no data gives the reason. It does not print a zero.
 - **Ops-alert markers expire after 30 days.** Section 6 counts them only if the window ended less than 30 days ago, and then for the last 30 days only.
 - **One user.** The ledger and the feed are read for `ROSTERBOT_USER_ID` only.
 - **A failed MLB read makes a total too low.** If a game log cannot be read, the player keeps zero points for that day. Look at the `mlb backfill:` lines on standard error. If one has a `fetch-failed` count above zero, run the command again. Keep the computer awake for the run.
+- **A lost record is reported.** The readers of the run ledger and the activity feed drop an object that they cannot read. The command counts the objects in the bucket and prints the difference. If it prints one, run the command again.
 - **Small changes have no push.** From 2026-11-18 a change under two points is applied and not sent. From 2027, the share of runs with no push is an upper limit for the share with no change.
 
 ## Check against the 2026 review
