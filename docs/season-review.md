@@ -50,6 +50,7 @@ A section with no data gives the reason. It does not print a zero.
 - **The win-loss record is absent.** The stores do not hold the regular-season pairings. Section 1 counts each team in each regular-season week, which is correct in a league with an even number of teams.
 - **Ops-alert markers expire after 30 days.** Section 6 counts them only if the window ended less than 30 days ago, and then for the last 30 days only.
 - **One user.** The ledger and the feed are read for `ROSTERBOT_USER_ID` only.
+- **A failed MLB read makes a total too low.** If a game log cannot be read, the player keeps zero points for that day. Look at the `mlb backfill:` lines on standard error. If one has a `fetch-failed` count above zero, run the command again. Keep the computer awake for the run.
 - **Small changes have no push.** From 2026-11-18 a change under two points is applied and not sent. From 2027, the share of runs with no push is an upper limit for the share with no change.
 
 ## Check against the 2026 review
