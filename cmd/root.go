@@ -145,8 +145,9 @@ func initApp(dates []time.Time) (*config.Config, *fantrax.Client, error) {
 // complete league, and design decision D7 keeps those on the original league. A
 // nil command is refused too, because nothing then says what would run.
 //
-// Each command that calls initApp gets this check from it. projection-site does
-// not call initApp and reads stores of one league, so it calls this directly.
+// Each command that calls initApp gets this check from it. projection-site and
+// season-review do not call initApp and read stores of one league, so they call
+// this directly.
 func checkRunLeague(cmd *cobra.Command) error {
 	league := statestore.League()
 	if league == "" || (cmd != nil && cmd.Name() == "optimize") {

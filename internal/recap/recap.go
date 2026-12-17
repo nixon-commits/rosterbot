@@ -250,6 +250,38 @@ type teamData struct {
 	starts []PitcherStartLine
 }
 
+// GradeTeamWeek grades one team's week: its actual points and the points of the
+// hindsight-optimal lineup. It also returns the daily rosters behind the
+// grade, because the week page takes its highlights from them.
+//
+// The week pages, the year-end page and the season review all grade through
+// this function, so one team-week has one efficiency.
+func GradeTeamWeek(
+	ft seasonMeanClient,
+	teamID, teamName string,
+	weekStart, weekEnd, seasonStart time.Time,
+	hitterSlots, pitcherSlots []fantrax.Slot,
+	cacheDir string,
+	cacheTTL time.Duration,
+) (TeamWeek, []fantrax.DayRoster, error) {
+	// DailyFantasyPoints resolves the MLB-statsapi backfill internally (soft-fail),
+	// so mid-window first appearances and two-way crossings carry real FPts.
+	days, err := ft.DailyFantasyPoints(teamID, weekStart, weekEnd, seasonStart, cacheDir, cacheTTL)
+	if err != nil {
+		return TeamWeek{}, nil, fmt.Errorf("daily fpts: %w", err)
+	}
+
+	tw := TeamWeek{TeamID: teamID, TeamName: teamName}
+	for _, d := range backtest.RunLineupAnalysis(days, hitterSlots, pitcherSlots) {
+		tw.ActualPts += d.ActualPts
+		tw.OptimalPts += d.OptimalPts
+	}
+	if tw.OptimalPts > 0 {
+		tw.Efficiency = tw.ActualPts / tw.OptimalPts
+	}
+	return tw, days, nil
+}
+
 // collectTeam fetches one team's daily roster snapshots for the week, runs the
 // hindsight-optimal lineup analysis, and extracts player highlights + SP starts.
 func collectTeam(
@@ -260,32 +292,10 @@ func collectTeam(
 	cacheDir string,
 	cacheTTL time.Duration,
 ) (*teamData, error) {
-	// DailyFantasyPoints resolves the MLB-statsapi backfill internally (soft-fail),
-	// so mid-window first appearances and two-way crossings carry real FPts.
-	days, err := ft.DailyFantasyPoints(teamID, weekStart, weekEnd, seasonStart, cacheDir, cacheTTL)
+	tw, days, err := GradeTeamWeek(ft, teamID, teamName, weekStart, weekEnd, seasonStart,
+		hitterSlots, pitcherSlots, cacheDir, cacheTTL)
 	if err != nil {
-		return nil, fmt.Errorf("daily fpts: %w", err)
-	}
-
-	lineup := backtest.RunLineupAnalysis(days, hitterSlots, pitcherSlots)
-
-	var actual, optimal float64
-	for _, d := range lineup {
-		actual += d.ActualPts
-		optimal += d.OptimalPts
-	}
-
-	eff := 0.0
-	if optimal > 0 {
-		eff = actual / optimal
-	}
-
-	tw := TeamWeek{
-		TeamID:     teamID,
-		TeamName:   teamName,
-		ActualPts:  actual,
-		OptimalPts: optimal,
-		Efficiency: eff,
+		return nil, err
 	}
 
 	active := extractActivePlayerLines(days, teamName, teamID)

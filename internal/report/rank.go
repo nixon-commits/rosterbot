@@ -120,6 +120,35 @@ func spearman(xs, ys []float64) (float64, bool) {
 	return pearson(averageRanks(xs), averageRanks(ys))
 }
 
+// DailyRho returns the Spearman correlation of projected against actual for
+// each graded day, keyed by date. A day with fewer than minDayRows rows, or
+// with no variance in one of the two columns, has no entry.
+//
+// It is exported for the season review, which pairs two systems day by day and
+// so needs the days and not only their mean.
+func DailyRho(rows []analysis.GradeRow) map[string]float64 {
+	byDay := map[string][]analysis.GradeRow{}
+	for _, r := range rows {
+		byDay[r.Dt] = append(byDay[r.Dt], r)
+	}
+	out := make(map[string]float64, len(byDay))
+	for d, g := range byDay {
+		if len(g) < minDayRows {
+			continue
+		}
+		proj := make([]float64, len(g))
+		act := make([]float64, len(g))
+		for i, r := range g {
+			proj[i] = r.Projected
+			act[i] = r.Actual
+		}
+		if rho, ok := spearman(proj, act); ok {
+			out[d] = rho
+		}
+	}
+	return out
+}
+
 // withinDayRho groups rows by date, correlates projected against actual within
 // each day, and returns the mean across days with its standard error.
 //
@@ -133,33 +162,15 @@ func spearman(xs, ys []float64) (float64, bool) {
 // two roles in separate passes, so cross-role ordering is information it never
 // uses. Returns nil when no day qualifies.
 func withinDayRho(rows []analysis.GradeRow) *RhoStat {
-	byDay := map[string][]analysis.GradeRow{}
-	for _, r := range rows {
-		byDay[r.Dt] = append(byDay[r.Dt], r)
-	}
+	byDay := DailyRho(rows)
 	days := make([]string, 0, len(byDay))
 	for d := range byDay {
 		days = append(days, d)
 	}
 	sort.Strings(days) // deterministic output regardless of map order
-
-	var vals []float64
+	vals := make([]float64, 0, len(days))
 	for _, d := range days {
-		g := byDay[d]
-		if len(g) < minDayRows {
-			continue
-		}
-		proj := make([]float64, len(g))
-		act := make([]float64, len(g))
-		for i, r := range g {
-			proj[i] = r.Projected
-			act[i] = r.Actual
-		}
-		rho, ok := spearman(proj, act)
-		if !ok {
-			continue // a day with no variance carries no ordering information
-		}
-		vals = append(vals, rho)
+		vals = append(vals, byDay[d])
 	}
 	if len(vals) == 0 {
 		return nil

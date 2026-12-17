@@ -337,7 +337,7 @@ the weekly cap. It prints every week, and says `no cap recorded` when there is n
 </details>
 
 <details>
-<summary><b>Tell the story</b> — <code>recap</code> · <code>recap-site</code></summary>
+<summary><b>Tell the story</b> — <code>recap</code> · <code>recap-site</code> · <code>season-review</code></summary>
 
 ```bash
 # Sleeper-style HTML recap of the most recently completed matchup week
@@ -352,7 +352,16 @@ rosterbot recap --out /tmp/recap.html --open        # render + open in browser
 # lineup efficiency, the trades of the year (HKB-valued) and the season league leaders.
 rosterbot recap-site --out dist
 rosterbot recap --week 23 --out /tmp/round1.html   # --week N is the league's weekly period N
+
+# End-of-season review as markdown: lineup efficiency against the league, projection rank
+# skill, games-started gate, cadence, runs and alerts. Read-only, no Fantrax login, runs in
+# the off-season. Set STATE_BUCKET and ROSTERBOT_USER_ID to read the deployment.
+rosterbot season-review --out docs/season-reviews/2027.md
+rosterbot season-review --season 2026 --through 2026-09-14   # a past season, cut at one day
 ```
+
+The season review has the numbers only. You write the text and the decisions. See
+[docs/season-review.md](docs/season-review.md) for when to run it and for the manual cost step.
 
 </details>
 
