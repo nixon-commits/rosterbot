@@ -50,8 +50,11 @@ A section with no data gives the reason. It does not print a zero.
 - **The win-loss record is absent.** The stores do not hold the regular-season pairings. Section 1 counts each team in each regular-season week, which is correct in a league with an even number of teams.
 - **Ops-alert markers expire after 30 days.** Section 6 counts them only if the window ended less than 30 days ago, and then for the last 30 days only.
 - **One user.** The ledger and the feed are read for `ROSTERBOT_USER_ID` only.
-- **A failed MLB read makes a total too low.** If a game log cannot be read, the player keeps zero points for that day. Look at the `mlb backfill:` lines on standard error. If one has a `fetch-failed` count above zero, run the command again. Keep the computer awake for the run.
-- **A lost record is reported.** The readers of the run ledger and the activity feed drop an object that they cannot read. The command counts the objects in the bucket and prints the difference. If it prints one, run the command again.
+- **An MLB game log that cannot be read leaves zero points.** Section 1 names each such player and day. If the read failed, run the command again. If the name stays in the list, MLB does not know the player by that name, and a second run does not help. In 2026 there is one: Jake Latz, whom MLB lists as Jacob Latz, on 2026-05-02. Keep the computer awake for the run.
+- **A lost record is reported.** The readers of the run ledger and the activity feed drop an object that they cannot read. The command counts the objects in the bucket and prints the difference. If it prints one, run the command again. If the count is not possible, or stops at its limit of 20,000 objects, sections 5 and 6 say so. A local run has no such check.
+- **A snapshot that cannot be read is reported.** Section 4 counts it apart from a day with no snapshot.
+- **The team must be in the league.** If `FANTRAX_TEAM_ID` is not a team of the season's league, section 1 stops with the reason.
+- **A day is a UTC day.** The hourly runs from 00:00 UTC belong to the evening of the day before. Section 5 names the runs that it leaves out for this reason after the last matchup day.
 - **Small changes have no push.** From 2026-11-18 a change under two points is applied and not sent. From 2027, the share of runs with no push is an upper limit for the share with no change.
 
 ## Check against the 2026 review
@@ -114,7 +117,10 @@ Each cell has efficiency, actual points and optimal points, for weeks 1 to 22.
 | Hourly `--matchup`: runs a day | 13 | 13.8 | Same cause, and rounding. |
 | Hourly `--matchup`: pushes a day | 12.5 | 13.0 | 12.5 is 1,084 lineup records divided by 87 push days, for both regimes together. The command divides the pushes of the regime by its own days. |
 | Hourly `--matchup`: repeat moves | 76% of 5,575 | 78% of 5,575 | **Not proven.** The number of moves is the same. Four definitions of a repeat gave 43 to 78%, and none gave 76%. |
-| Today only: days, runs, pushes, no-op share | 9, 13.2, 3.7, 72% | same | |
+| Today only: days, runs, pushes | 9, 13.2, 3.7 | same | |
+| Today only: no-op share | 72% | 77% | The committed share is 1 − 33 pushes ÷ 119 runs. But 6 of the 33 pushes are from the daily `--matchup` run, which is not in the 119. The correct share is 92 ÷ 119 runs with no push. |
+| Days left out | not stated | 1 (2026-09-14) | 4 runs of that UTC day started on the evening of 2026-09-13. The document says so. |
+| Pairs without the withheld captures | not stated | steamer vs atc 63 d, +0.024, 37. steamer vs thebatx 66 d, +0.054, 47. | New table. The committed pairs include the known stale captures, and the first table still does too. |
 | Today only: repeat moves | 22% of 212 | same | |
 | Last 30 days: pushes under 1 point, median | 45%, 3.4 | same | |
 | Last 30 days: first run, evening runs | 31%, 25% | 31%, 23% | **Not proven.** The share is 23 to 24% for each 30-day window that was tried. |

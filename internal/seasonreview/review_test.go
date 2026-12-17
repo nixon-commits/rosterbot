@@ -39,6 +39,8 @@ type fakeLeague struct {
 	season    int
 	slots     []fantrax.Slot
 	failTeam  string
+	failStart time.Time // failTeam fails only for the week from this day; zero means each week
+	noPoints  bool      // the first bench row of team b has no game log
 	periodErr error
 }
 
@@ -85,7 +87,7 @@ func (f *fakeLeague) GetPitcherScoringWeights() (fantrax.ScoringWeights, error) 
 }
 
 func (f *fakeLeague) DailyFantasyPoints(teamID string, start, end, _ time.Time, _ string, _ time.Duration) ([]fantrax.DayRoster, error) {
-	if teamID == f.failTeam {
+	if teamID == f.failTeam && (f.failStart.IsZero() || f.failStart.Equal(start)) {
 		return nil, errors.New("snapshot absent")
 	}
 	var out []fantrax.DayRoster
@@ -93,7 +95,8 @@ func (f *fakeLeague) DailyFantasyPoints(teamID string, start, end, _ time.Time, 
 		pts := lineup[teamID]
 		out = append(out, fantrax.DayRoster{Date: day, Players: []fantrax.DayPlayerFP{
 			{PlayerID: teamID + "1", Name: "Active", SlotPosID: "014", StatusID: "1", Active: true, HadGame: true, FPts: pts[0], Positions: []string{"014"}},
-			{PlayerID: teamID + "2", Name: "Bench", StatusID: "2", HadGame: true, FPts: pts[1], Positions: []string{"014"}},
+			{PlayerID: teamID + "2", Name: "Bench", StatusID: "2", HadGame: true, FPts: pts[1], Positions: []string{"014"},
+				PointsMissing: f.noPoints && teamID == "b" && day.Equal(d("2026-07-07"))},
 		}})
 	}
 	return out, nil
@@ -107,6 +110,36 @@ type fakeLister map[string]int
 
 func (l fakeLister) ListPrefix(_ context.Context, prefix string) (lineupapi.PrefixListing, error) {
 	return lineupapi.PrefixListing{Objects: l[prefix]}, nil
+}
+
+// brokenLister gives one fixed answer.
+type brokenLister struct {
+	got lineupapi.PrefixListing
+	err error
+}
+
+func (l brokenLister) ListPrefix(context.Context, string) (lineupapi.PrefixListing, error) {
+	return l.got, l.err
+}
+
+// brokenSnapshots fails on one key.
+type brokenSnapshots struct {
+	Snapshots
+	key string
+}
+
+func (s brokenSnapshots) Get(key string) ([]byte, bool, error) {
+	if key == s.key {
+		return nil, false, errors.New("connection reset")
+	}
+	return s.Snapshots.Get(key)
+}
+
+func rendered(t *testing.T, r Review) string {
+	t.Helper()
+	var b strings.Builder
+	must(t, Render(&b, r))
+	return b.String()
 }
 
 // must fails the test on a fixture that could not be written.
@@ -258,6 +291,39 @@ func TestBuild_UnreadTeamWeekIsNamed(t *testing.T) {
 	}
 }
 
+// The bracket decides what is a result. A team-week that cannot be read must not
+// remove the round, or the document says that there was no decided round.
+func TestBuild_UnreadPlayoffWeekKeepsTheRound(t *testing.T) {
+	src, _ := fixture(t)
+	lg := newLeague()
+	lg.failTeam, lg.failStart = "a", d("2026-07-20")
+	src.League = lg
+	r := Build(context.Background(), src, options())
+	e := r.Efficiency
+	if len(e.Rounds) != 1 || !e.Rounds[0].WinnerUnread || e.Rounds[0].LoserUnread || e.Rounds[0].Winner.ActualPts != 56 {
+		t.Fatalf("rounds = %+v, want a as an unread winner with the bracket score", e.Rounds)
+	}
+	if len(e.Full) != 2 {
+		t.Errorf("full season = %+v, want both teams of the round", e.Full)
+	}
+	if doc := rendered(t, r); !strings.Contains(doc, "Alpha 56, Beta \\| Co 35 | not read | 50.0%") {
+		t.Errorf("the document does not show the round:\n%s", doc)
+	}
+}
+
+// A game log that cannot be read leaves a zero in the total. The document must
+// say so, because the table does not show it.
+func TestBuild_MissingPointsAreReported(t *testing.T) {
+	src, _ := fixture(t)
+	lg := newLeague()
+	lg.noPoints = true
+	src.League = lg
+	if doc := rendered(t, Build(context.Background(), src, options())); !strings.Contains(doc, "**1 player-day(s) count as zero points**") ||
+		!strings.Contains(doc, "2026-07-07, Beta | Co, Bench") {
+		t.Errorf("the document does not report the missing points:\n%s", doc)
+	}
+}
+
 // An empty slot list comes back with no error when the public league API is
 // closed. It must stop the section, because each optimal lineup is then zero.
 func TestBuild_LeagueDataThatCannotBeUsed(t *testing.T) {
@@ -285,6 +351,20 @@ func TestBuild_LeagueDataThatCannotBeUsed(t *testing.T) {
 	}
 }
 
+// With a team that is not in the league, each playoff day would look like a day
+// with no matchup.
+func TestBuild_TeamOfADifferentLeague(t *testing.T) {
+	for _, id := range []string{"", "z"} {
+		src, _ := fixture(t)
+		o := options()
+		o.TeamID = id
+		r := Build(context.Background(), src, o)
+		if !strings.Contains(r.Efficiency.Missing, "FANTRAX_TEAM_ID") || r.Cadence.CalendarNote == "" || r.Cadence.IdleDays != 0 {
+			t.Errorf("team %q: missing = %q, idle days = %d", id, r.Efficiency.Missing, r.Cadence.IdleDays)
+		}
+	}
+}
+
 func TestBuild_Projections(t *testing.T) {
 	src, _ := fixture(t)
 	p := Build(context.Background(), src, options()).Projections
@@ -309,6 +389,35 @@ func TestBuild_Projections(t *testing.T) {
 	}
 }
 
+// The pairs must not mix stale captures in without a word.
+func TestBuild_PairsWithoutWithheldCaptures(t *testing.T) {
+	src, _ := fixture(t)
+	dir := t.TempDir()
+	w := analysis.NewFileWriter(dir)
+	x := analysis.Exclusions()[0]
+	clean := d(x.Dt).AddDate(0, 0, -20)
+	for _, day := range []time.Time{d(x.Dt), clean} {
+		for _, sys := range []string{x.System, "other"} {
+			var rows []analysis.GradeRow
+			for j := range 4 {
+				rows = append(rows, analysis.GradeRow{Dt: day.Format("2006-01-02"), System: sys, PlayerID: fmt.Sprint(j), Projected: float64(j), Actual: float64(j)})
+			}
+			must(t, w.WriteGrades(day, sys, rows))
+		}
+	}
+	src.Grades = analysis.NewFileReader(dir)
+	o := options()
+	o.Through = d(x.Dt)
+	r := Build(context.Background(), src, o)
+	p := r.Projections
+	if len(p.Pairs) != 1 || p.Pairs[0].Days != 2 || len(p.WithheldPairs) != 1 || p.WithheldPairs[0].Days != 1 {
+		t.Fatalf("pairs = %+v, without the stale day = %+v, want 2 days and 1", p.Pairs, p.WithheldPairs)
+	}
+	if !strings.Contains(rendered(t, r), "This table includes the withheld captures too") {
+		t.Error("the document does not say that the pairs include stale captures")
+	}
+}
+
 func TestBuild_GateAndAlerts(t *testing.T) {
 	src, _ := fixture(t)
 	g := Build(context.Background(), src, options()).Gate
@@ -320,6 +429,19 @@ func TestBuild_GateAndAlerts(t *testing.T) {
 	}
 	if len(g.FloorAlerts) != 1 || len(g.ILAlerts) != 0 {
 		t.Errorf("alerts = %v and %v, want one floor alert", g.FloorAlerts, g.ILAlerts)
+	}
+}
+
+// backtest.LoadSnapshot reads a failed read as an absent day.
+func TestBuild_UnreadSnapshotIsNotAnAbsentOne(t *testing.T) {
+	src, _ := fixture(t)
+	src.Snapshots = brokenSnapshots{src.Snapshots, "snapshots/2026-07-07.json"}
+	r := Build(context.Background(), src, options())
+	if r.Gate.Unread != 1 || r.Gate.Summary.DaysWithSnapshot != 1 {
+		t.Errorf("unread %d, read %d, want 1 and 1", r.Gate.Unread, r.Gate.Summary.DaysWithSnapshot)
+	}
+	if !strings.Contains(rendered(t, r), "**1 snapshot(s) could not be read**") {
+		t.Error("the document does not report the failed read")
 	}
 }
 
@@ -361,6 +483,43 @@ func TestBuild_CadenceLeavesOutIdleDays(t *testing.T) {
 	}
 }
 
+// The runs from 00:00 UTC belong to the evening of the last matchup day. They
+// are left out, and the document must not call them runs with no matchup.
+func TestBuild_LastEveningIsNamed(t *testing.T) {
+	src, _ := fixture(t)
+	src.Runs = fakeRuns{
+		{ID: "x1", StartedAt: "2026-07-19T23:00:00Z", Command: "optimize", Trigger: "schedule"},
+		{ID: "x2", StartedAt: "2026-07-20T02:00:00Z", Command: "optimize", Trigger: "schedule"},
+		{ID: "x3", StartedAt: "2026-07-20T14:00:00Z", Command: "optimize", Trigger: "schedule"},
+	}
+	o := options()
+	o.TeamID = "d" // eliminated after week 2
+	r := Build(context.Background(), src, o)
+	if r.Cadence.IdleDays != 1 || r.Cadence.EveningRuns != 1 {
+		t.Errorf("idle days %d, evening runs %d, want 1 and 1", r.Cadence.IdleDays, r.Cadence.EveningRuns)
+	}
+	if !strings.Contains(rendered(t, r), "1 of the runs left out started on the evening") {
+		t.Error("the document does not name the evening run")
+	}
+}
+
+// The daily --matchup run sends pushes but is not an hourly run. Its pushes must
+// not lower the no-op share of the hourly runs.
+func TestBuild_NoOpShareIsForTheCountedRuns(t *testing.T) {
+	src, _ := fixture(t)
+	for i := range 5 {
+		must(t, src.Notifications.(*lineupapi.FileNotificationStore).PutNotification(context.Background(), lineupapi.Notification{
+			ID: fmt.Sprintf("m%d", i), CreatedAt: "2026-07-07T13:46:00Z", Kind: "lineup", Title: "Fantrax Lineup", Message: "(+3.00 pts)", RunID: "r3"}))
+	}
+	r := Build(context.Background(), src, options())
+	if got := r.Cadence.Regimes[1]; got.Runs != 4 || got.RunsPushed != 2 || got.Pushes != 7 {
+		t.Fatalf("regime = %+v", got)
+	}
+	if doc := rendered(t, r); !strings.Contains(doc, "| 1 | 4.0 | 7.0 | 50% |") {
+		t.Errorf("want 2 of 4 hourly runs with no push:\n%s", doc)
+	}
+}
+
 func TestBuild_Operations(t *testing.T) {
 	src, _ := fixture(t)
 	o := Build(context.Background(), src, options()).Operations
@@ -379,13 +538,26 @@ func TestBuild_UnreadRecordsAreReported(t *testing.T) {
 	src.RunsPrefix, src.FeedPrefix = "runledger/user=u/", "notifications/user=u/"
 	src.Lister = fakeLister{src.RunsPrefix: 13, src.FeedPrefix: 6} // 10 runs and 6 records are read
 	r := Build(context.Background(), src, options())
-	if r.Operations.UnreadRuns != 3 || r.Cadence.UnreadRuns != 3 || r.Operations.UnreadFeed != 0 {
-		t.Errorf("unread runs %d and %d, feed %d, want 3, 3 and 0", r.Operations.UnreadRuns, r.Cadence.UnreadRuns, r.Operations.UnreadFeed)
+	if r.Operations.RunLoss.Unread != 3 || r.Cadence.RunLoss.Unread != 3 || r.Operations.FeedLoss != (loss{}) {
+		t.Errorf("runs %+v and %+v, feed %+v, want 3, 3 and none", r.Operations.RunLoss, r.Cadence.RunLoss, r.Operations.FeedLoss)
 	}
-	var b strings.Builder
-	must(t, Render(&b, r))
-	if n := strings.Count(b.String(), "**3 stored run record(s) could not be read**"); n != 2 {
+	if n := strings.Count(rendered(t, r), "**3 stored run record(s) could not be read**"); n != 2 {
 		t.Errorf("the document reports the loss %d times, want it in sections 5 and 6", n)
+	}
+}
+
+// A check that could not be made must not look like a check that found nothing.
+func TestBuild_LossCheckThatCannotBeMade(t *testing.T) {
+	for want, l := range map[string]brokenLister{
+		"could not be read: no route": {err: errors.New("no route")},
+		"stopped at 20,000":           {got: lineupapi.PrefixListing{Objects: 20000, Truncated: true}},
+	} {
+		src, _ := fixture(t)
+		src.RunsPrefix, src.FeedPrefix, src.Lister = "runledger/", "notifications/", l
+		doc := rendered(t, Build(context.Background(), src, options()))
+		if strings.Count(doc, want) < 4 || strings.Count(doc, "**The check for lost run records is not complete:**") != 2 {
+			t.Errorf("the document does not say %q in sections 5 and 6:\n%s", want, doc)
+		}
 	}
 }
 
@@ -476,7 +648,7 @@ func TestBuild_LeavesTheStoresUnchanged(t *testing.T) {
 	if after := state(); after != before {
 		t.Error("a store file changed during the review")
 	}
-	if err := (readOnlySnapshots{src.Snapshots}).Put("x", nil); err == nil {
+	if err := newSnapshotReader(src.Snapshots).Put("x", nil); err == nil {
 		t.Error("the snapshot store accepted a write")
 	}
 }

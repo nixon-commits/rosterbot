@@ -30,11 +30,23 @@ func (d *doc) table(head []string, rows [][]string) {
 // absent is the one form in which a section says that it has no data.
 func (d *doc) absent(what, why string) { d.p("**%s: no data.** Reason: %s.", what, why) }
 
-// unread says that a count is low because the store did not give each record.
-func (d *doc) unread(n int, what string) {
-	if n > 0 {
-		d.p("**%d stored %s record(s) could not be read**, so the counts can be low. Run the command again.", n, what)
+// loss says that a count can be low because the store did not give each record.
+func (d *doc) loss(l loss, what string) {
+	if l.Unread > 0 {
+		d.p("**%d stored %s record(s) could not be read**, so the counts can be low. Run the command again.", l.Unread, what)
 	}
+	if l.Unknown != "" {
+		d.p("**The check for lost %s records is not complete:** %s. The counts can be low.", what, l.Unknown)
+	}
+}
+
+// firstOf joins the first five items and gives the number of the others.
+func firstOf(items []string) string {
+	const show = 5
+	if len(items) <= show {
+		return strings.Join(items, "; ")
+	}
+	return fmt.Sprintf("%s; and %d more", strings.Join(items[:show], "; "), len(items)-show)
 }
 
 func (d *doc) decision() { d.p("**Decision:** (to write)") }
@@ -45,7 +57,8 @@ func Render(w io.Writer, r Review) error {
 	d.p("# %d season review", r.Season)
 	d.p("**Status:** numbers only. `rosterbot season-review` wrote this file on %s from the stores. "+
 		"The text and the decisions are still to write.", day(r.GeneratedAt))
-	d.p("**Window:** %s to %s for sections 2 to 6, unless a section states a different one. A day is a UTC day.",
+	d.p("**Window:** %s to %s for sections 2 to 6, unless a section states a different one. A day is a UTC day, "+
+		"so the evening runs of a game day count for the next day.",
 		day(r.From), day(r.Through))
 	if r.WindowNote != "" {
 		d.p("%s", r.WindowNote)
@@ -73,7 +86,11 @@ func (d *doc) efficiency(e Efficiency) {
 		d.table([]string{"Rank", "Team", "Weeks", "Efficiency", "Actual", "Optimal"}, efficiencyRows(e.Regular, e.TeamID))
 		d.p("League pooled efficiency is %s. The median team is at %s.", pct(e.Pooled), pct(e.Median))
 		if len(e.Errors) > 0 {
-			d.p("**%d team-week(s) were not read**, so the totals are low. The first: %s.", len(e.Errors), e.Errors[0])
+			d.p("**%d team-week(s) were not read**, so the totals are low: %s.", len(e.Errors), firstOf(e.Errors))
+		}
+		if len(e.NoPoints) > 0 {
+			d.p("**%d player-day(s) count as zero points**, because no MLB game log could be read for them, so the totals can be wrong: %s. "+
+				"Run the command again. If a name stays in this list, MLB does not know the player by that name.", len(e.NoPoints), firstOf(e.NoPoints))
 		}
 		if len(e.Rounds) == 0 {
 			d.p("**Playoffs:** no decided round in the window.")
@@ -84,7 +101,7 @@ func (d *doc) efficiency(e Efficiency) {
 				rows = append(rows, []string{
 					fmt.Sprintf("%d (%s to %s)", x.Round, day(x.Start), day(x.End)),
 					fmt.Sprintf("%s %s, %s %s", cell(x.Winner.TeamName), num(x.Winner.ActualPts), cell(x.Loser.TeamName), num(x.Loser.ActualPts)),
-					pct(x.Winner.Efficiency), pct(x.Loser.Efficiency),
+					roundEfficiency(x.Winner, x.WinnerUnread), roundEfficiency(x.Loser, x.LoserUnread),
 				})
 			}
 			d.table([]string{"Round", "Result", "Winner efficiency", "Loser efficiency"}, rows)
@@ -104,6 +121,13 @@ func (d *doc) efficiency(e Efficiency) {
 		d.table([]string{"Month", "Graded days", "Efficiency"}, rows)
 	}
 	d.decision()
+}
+
+func roundEfficiency(tw recap.TeamWeek, unread bool) string {
+	if unread {
+		return "not read"
+	}
+	return pct(tw.Efficiency)
 }
 
 func efficiencyRows(lines []recap.EfficiencyLine, teamID string) [][]string {
@@ -159,19 +183,27 @@ func (d *doc) projections(p Projections) {
 		d.absent("Paired comparison", "no two systems were graded on the same day")
 	} else {
 		d.p("Paired by day, so each comparison is on the same slates. SE is the standard error of the mean difference.")
-		var out [][]string
-		for _, x := range p.Pairs {
-			se := "n/a"
-			if x.Days > 1 && x.SD > 0 {
-				se = fmt.Sprintf("%.1f", x.MeanDelta/(x.SD/math.Sqrt(float64(x.Days))))
-			}
-			out = append(out, []string{x.A + " vs " + x.B, strconv.Itoa(x.Days),
-				fmt.Sprintf("%+.3f (sd %.3f)", x.MeanDelta, x.SD), se,
-				fmt.Sprintf("%d of %d (%.0f%%)", x.ABetter, x.Days, 100*float64(x.ABetter)/float64(x.Days))})
+		d.pairs(p.Pairs)
+		if len(p.WithheldPairs) > 0 {
+			d.p("This table includes the withheld captures too. Without them:")
+			d.pairs(p.WithheldPairs)
 		}
-		d.table([]string{"Comparison", "Days", "Mean Δρ", "Mean ÷ SE", "First is better on"}, out)
 	}
 	d.decision()
+}
+
+func (d *doc) pairs(pairs []PairedSkill) {
+	var out [][]string
+	for _, x := range pairs {
+		se := "n/a"
+		if x.Days > 1 && x.SD > 0 {
+			se = fmt.Sprintf("%.1f", x.MeanDelta/(x.SD/math.Sqrt(float64(x.Days))))
+		}
+		out = append(out, []string{x.A + " vs " + x.B, strconv.Itoa(x.Days),
+			fmt.Sprintf("%+.3f (sd %.3f)", x.MeanDelta, x.SD), se,
+			fmt.Sprintf("%d of %d (%.0f%%)", x.ABetter, x.Days, 100*float64(x.ABetter)/float64(x.Days))})
+	}
+	d.table([]string{"Comparison", "Days", "Mean Δρ", "Mean ÷ SE", "First is better on"}, out)
 }
 
 func (d *doc) recency(r Recency) {
@@ -180,7 +212,7 @@ func (d *doc) recency(r Recency) {
 		"**Window to use:** %s to %s. **Sample:** the replay prints its day count.", day(r.From), day(r.Through))
 	d.p("```bash\ngo run . backtest --recency-experiment --dates %s:%s\n```", day(r.From), day(r.Through))
 	d.p("Record the realized points and the mean daily gap of each strategy. Record the base system too: " +
-		"the replay blends on the system in `experimentSystem` (`cmd/recency_experiment.go`), " +
+		"the replay blends on the system in `experimentSystem` (`cmd/backtest.go`), " +
 		"which can differ from the production system.")
 	d.decision()
 }
@@ -193,6 +225,9 @@ func (d *doc) gate(g Gate) {
 		s := g.Summary
 		d.p("**Window:** %s to %s. **Sample:** %d of %d days have a usable projection snapshot, and %d more are stale. "+
 			"**Source:** the projection snapshots.", day(g.From), day(g.Through), s.DaysWithSnapshot, s.Days, s.DaysStale)
+		if g.Unread > 0 {
+			d.p("**%d snapshot(s) could not be read**, so the counts are low. Run the command again.", g.Unread)
+		}
 		d.p("- Starts suppressed by the gate: **%d** (%.1f projected points, gross).\n"+
 			"- Starts protected by the weekly minimum: **%d** (%.1f projected points, gross).\n"+
 			"- Probable-starter days on the roster: %d, which is %.1f for each seven days.\n"+
@@ -244,8 +279,11 @@ func (d *doc) cadence(c Cadence) {
 	d.p("**Window:** %s to %s. **Sample:** %s scheduled lineup runs on %d days with a matchup. %d day(s) with no matchup are left out. "+
 		"**Source:** the run ledger for runs, the activity feed for pushes.",
 		c.Regimes[0].First, c.Regimes[len(c.Regimes)-1].Last, num(float64(runs)), days, c.IdleDays)
-	d.unread(c.UnreadRuns, "run")
-	d.unread(c.UnreadFeed, "notification")
+	if c.EveningRuns > 0 {
+		d.p("%d of the runs left out started on the evening of the last matchup day, after 00:00 UTC.", c.EveningRuns)
+	}
+	d.loss(c.RunLoss, "run")
+	d.loss(c.FeedLoss, "notification")
 	if c.CalendarNote != "" {
 		d.p("%s", c.CalendarNote)
 	}
@@ -257,25 +295,21 @@ func (d *doc) cadence(c Cadence) {
 			name = "hourly `--matchup`"
 		}
 		row := []string{fmt.Sprintf("%s (%s to %s)", name, r.First, r.Last), strconv.Itoa(r.Days),
-			fmt.Sprintf("%.1f", float64(r.Runs)/float64(r.Days)), "no data", "no data", "no data", "no data"}
+			fmt.Sprintf("%.1f", float64(r.Runs)/float64(r.Days)), "no data", "no data", "no data"}
 		if feed {
 			row[3] = fmt.Sprintf("%.1f", float64(r.Pushes)/float64(r.Days))
-			row[5] = pct0(1 - float64(r.RunsPushed)/float64(r.Runs))
-			// A --matchup run sends one push for each day that it changed, so
-			// pushes divided by runs says nothing about the runs with none.
-			row[4] = "—"
-			if !r.Matchup {
-				row[4] = pct0(1 - float64(r.Pushes)/float64(r.Runs))
-			}
+			// Not 1 - pushes/runs: a --matchup run sends one push for each day
+			// that it changed, and the daily one is not in Runs.
+			row[4] = pct0(1 - float64(r.RunsPushed)/float64(r.Runs))
 			if r.Moves > 0 {
-				row[6] = fmt.Sprintf("%s of %s moves", pct0(float64(r.Repeats)/float64(r.Moves)), num(float64(r.Moves)))
+				row[5] = fmt.Sprintf("%s of %s moves", pct0(float64(r.Repeats)/float64(r.Moves)), num(float64(r.Moves)))
 			} else {
-				row[6] = "no move"
+				row[5] = "no move"
 			}
 		}
 		rows = append(rows, row)
 	}
-	d.table([]string{"Regime", "Days", "Hourly runs / day", "Lineup pushes / day", "No-op share (1 − pushes ÷ runs)", "Runs with no push record", "Same-day repeat moves"}, rows)
+	d.table([]string{"Regime", "Days", "Hourly runs / day", "Lineup pushes / day", "No-op share (runs with no push)", "Same-day repeat moves"}, rows)
 	if !feed {
 		d.absent("Pushes", c.FeedMissing)
 		d.decision()
@@ -319,7 +353,7 @@ func (d *doc) operations(o Operations) {
 			num(float64(o.Runs)), o.FirstRun, o.LastRun,
 			o.Failed, 100*float64(o.Failed)/float64(o.Runs), counts(o.FailedByMonth), counts(o.FailedByJob),
 			o.OffSeason, o.Unfinished)
-		d.unread(o.UnreadRuns, "run")
+		d.loss(o.RunLoss, "run")
 		if o.RunsTruncated {
 			d.p("**The ledger read stopped at %s records**, so the oldest runs are not counted.", num(readLimit))
 		}
@@ -329,7 +363,7 @@ func (d *doc) operations(o Operations) {
 	} else {
 		d.p("- **%s notifications** in the feed. By kind: %s.\n- %d of them are stale-cache warnings.",
 			num(float64(o.Notifications)), counts(o.ByKind), o.StaleCache)
-		d.unread(o.UnreadFeed, "notification")
+		d.loss(o.FeedLoss, "notification")
 		if o.FeedTruncated {
 			d.p("**The feed read stopped at %s records**, so the oldest records are not counted.", num(readLimit))
 		}

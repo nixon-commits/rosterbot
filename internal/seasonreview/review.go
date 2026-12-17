@@ -14,6 +14,8 @@ package seasonreview
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"sync"
 	"time"
 
@@ -115,7 +117,7 @@ func (r Review) Empty() bool {
 // Build reads the stores and computes each section.
 func Build(ctx context.Context, src Sources, o Options) Review {
 	today := dateOnly(o.Now)
-	season := loadSeason(src.League, o.Season)
+	season := loadSeason(src.League, o.Season, o.TeamID)
 
 	r := Review{Season: o.Season, GeneratedAt: o.Now}
 	r.From = time.Date(o.Season, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -154,13 +156,46 @@ func Build(ctx context.Context, src Sources, o Options) Review {
 	return r
 }
 
-// readOnlySnapshots adapts Snapshots to backtest.SnapshotStore, whose readers
-// take the full store. Put is refused, so the review cannot write a snapshot.
-type readOnlySnapshots struct{ Snapshots }
+// snapshotReader adapts Snapshots to backtest.SnapshotStore, whose readers take
+// the full store. Put is refused, so the review cannot write a snapshot.
+//
+// backtest.LoadSnapshot gives the same answer for an absent snapshot and for one
+// that could not be read, so this adapter records the second case. It reads each
+// key once: two summaries use the same days, and they must agree.
+type snapshotReader struct {
+	from   Snapshots
+	seen   map[string]snapshotRead
+	failed int
+}
 
-func (readOnlySnapshots) Put(string, []byte) error { return errReadOnly }
+type snapshotRead struct {
+	data  []byte
+	found bool
+	err   error
+}
 
-var _ backtest.SnapshotStore = readOnlySnapshots{}
+func newSnapshotReader(from Snapshots) *snapshotReader {
+	return &snapshotReader{from: from, seen: map[string]snapshotRead{}}
+}
+
+func (s *snapshotReader) Get(key string) ([]byte, bool, error) {
+	got, ok := s.seen[key]
+	if !ok {
+		got.data, got.found, got.err = s.from.Get(key)
+		if got.err == nil && got.found && !json.Valid(got.data) {
+			got.err = fmt.Errorf("snapshot %s is not JSON", key)
+		}
+		if got.err != nil {
+			s.failed++
+		}
+		s.seen[key] = got
+	}
+	return got.data, got.found, got.err
+}
+
+func (*snapshotReader) Put(string, []byte) error { return errReadOnly }
+
+var _ backtest.SnapshotStore = (*snapshotReader)(nil)
 
 func dateOnly(t time.Time) time.Time {
 	y, m, d := t.UTC().Date()
@@ -173,6 +208,26 @@ func day(t time.Time) string { return t.Format("2006-01-02") }
 // UTC, so a day here is a UTC day.
 func inWindow(dt string, from, through time.Time) bool {
 	return dt >= day(from) && dt <= day(through)
+}
+
+// eastern is the zone of the league's calendar. The fallback is the offset that
+// the zone has for the complete season.
+var eastern = func() *time.Location {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		return time.FixedZone("EDT", -4*60*60)
+	}
+	return loc
+}()
+
+// leagueDay is the league's date at an RFC 3339 timestamp. From 00:00 to 03:59
+// UTC it is the day before the UTC date.
+func leagueDay(ts string) string {
+	t, err := time.Parse(time.RFC3339, ts)
+	if err != nil {
+		return utcDay(ts)
+	}
+	return day(t.In(eastern))
 }
 
 // utcDay is the date part of an RFC 3339 UTC timestamp.

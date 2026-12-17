@@ -34,6 +34,9 @@ type Efficiency struct {
 	// Errors names each team-week that was not read, so a short table says
 	// which part of it is short.
 	Errors []string
+	// NoPoints names each player-day that counts as zero because the MLB game
+	// log behind it could not be read.
+	NoPoints []string
 
 	MonthsMissing string
 	Months        []MonthEfficiency
@@ -44,6 +47,9 @@ type RoundResult struct {
 	Round         int
 	Start, End    time.Time
 	Winner, Loser recap.TeamWeek
+	// WinnerUnread and LoserUnread say that the team-week was not read. Its
+	// points are then the bracket score, and it has no efficiency.
+	WinnerUnread, LoserUnread bool
 }
 
 // MonthEfficiency is the user's team in one month, from the Lineup Gap Store.
@@ -109,7 +115,7 @@ func buildEfficiency(src Sources, s season, teamID string, from, through time.Ti
 	g.SetLimit(gradeConcurrency)
 	for _, j := range jobs {
 		g.Go(func() error {
-			tw, _, err := recap.GradeTeamWeek(src.League, j.teamID, s.teams[j.teamID],
+			tw, days, err := recap.GradeTeamWeek(src.League, j.teamID, s.teams[j.teamID],
 				j.period.StartDate, j.period.EndDate, s.start, s.hitterSlots, s.pitcherSlots,
 				".cache", fantrax.PastPeriodTTL)
 			mu.Lock()
@@ -119,6 +125,13 @@ func buildEfficiency(src Sources, s season, teamID string, from, through time.Ti
 				return nil
 			}
 			j.week.Teams = append(j.week.Teams, tw)
+			for _, d := range days {
+				for _, p := range d.Players {
+					if p.PointsMissing {
+						e.NoPoints = append(e.NoPoints, fmt.Sprintf("%s, %s, %s", day(d.Date), s.teams[j.teamID], p.Name))
+					}
+				}
+			}
 			if !j.period.Playoff {
 				e.TeamWeeks++
 			}
@@ -127,6 +140,7 @@ func buildEfficiency(src Sources, s season, teamID string, from, through time.Ti
 	}
 	_ = g.Wait() // each job records its own error above and returns nil
 	sort.Strings(e.Errors)
+	sort.Strings(e.NoPoints)
 
 	var regular []*recap.Recap
 	for _, w := range weeks {
@@ -205,6 +219,8 @@ func scoringWeekRows(teams []recap.TeamWeek) []recap.MatchupResult {
 	return rows
 }
 
+// roundResults lists the decided pairings of a round. The bracket decides what
+// is a result, so a team-week that could not be read does not remove the round.
 func roundResults(r *auth_client.PlayoffRound, w *recap.Recap) []RoundResult {
 	if r == nil {
 		return nil
@@ -215,14 +231,21 @@ func roundResults(r *auth_client.PlayoffRound, w *recap.Recap) []RoundResult {
 	}
 	var out []RoundResult
 	for _, m := range r.Matchups {
-		home, okH := byID[m.Home.TeamID]
-		away, okA := byID[m.Away.TeamID]
-		if !paired(m) || !okH || !okA || !m.Scored || m.HomeScore == m.AwayScore {
+		if !paired(m) || !m.Scored || m.HomeScore == m.AwayScore {
 			continue
 		}
-		res := RoundResult{Round: r.Number, Start: w.StartDate, End: w.EndDate, Winner: home, Loser: away}
+		side := func(slot auth_client.PlayoffSlot, score float64) (recap.TeamWeek, bool) {
+			if tw, ok := byID[slot.TeamID]; ok {
+				return tw, false
+			}
+			return recap.TeamWeek{TeamID: slot.TeamID, TeamName: slot.TeamName, ActualPts: score}, true
+		}
+		home, homeUnread := side(m.Home, m.HomeScore)
+		away, awayUnread := side(m.Away, m.AwayScore)
+		res := RoundResult{Round: r.Number, Start: w.StartDate, End: w.EndDate,
+			Winner: home, WinnerUnread: homeUnread, Loser: away, LoserUnread: awayUnread}
 		if m.AwayScore > m.HomeScore {
-			res.Winner, res.Loser = away, home
+			res.Winner, res.WinnerUnread, res.Loser, res.LoserUnread = away, awayUnread, home, homeUnread
 		}
 		out = append(out, res)
 	}

@@ -17,7 +17,7 @@ type Operations struct {
 
 	RunsMissing   string
 	RunsTruncated bool
-	UnreadRuns    int // see Cadence
+	RunLoss       loss
 	FirstRun      string
 	LastRun       string
 	Runs          int
@@ -29,7 +29,7 @@ type Operations struct {
 
 	FeedMissing   string
 	FeedTruncated bool
-	UnreadFeed    int
+	FeedLoss      loss
 	Notifications int
 	ByKind        []Count
 	StaleCache    int
@@ -61,8 +61,8 @@ var markerKinds = []struct{ label, prefix string }{
 func buildOperations(ctx context.Context, markers lineupapi.InfraLister, l ledger, f feed, from, through, now time.Time) Operations {
 	o := Operations{
 		From: from, Through: through,
-		RunsMissing: l.missing, RunsTruncated: l.truncated, UnreadRuns: l.unread,
-		FeedMissing: f.missing, FeedTruncated: f.truncated, UnreadFeed: f.unread,
+		RunsMissing: l.missing, RunsTruncated: l.truncated, RunLoss: l.loss,
+		FeedMissing: f.missing, FeedTruncated: f.truncated, FeedLoss: f.loss,
 	}
 
 	byMonth, byJob := map[string]int{}, map[string]int{}

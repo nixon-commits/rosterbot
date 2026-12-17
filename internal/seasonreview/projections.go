@@ -21,6 +21,8 @@ type Projections struct {
 	// Withheld repeats the systems that have a known-stale capture in the
 	// window (analysis.ExcludedGrade), computed without those days.
 	Withheld []SystemSkill
+	// WithheldPairs repeats the comparisons that those days are part of.
+	WithheldPairs []PairedSkill
 }
 
 // SystemSkill is one system over the days it was graded.
@@ -88,8 +90,10 @@ func buildProjections(r analysis.Reader, from, through, split time.Time) Project
 	}
 
 	rhos := map[string]map[string]float64{}
+	clean := map[string]map[string]float64{} // without the withheld days
 	for sys, rs := range bySystem {
 		rhos[sys] = report.DailyRho(rs)
+		clean[sys] = rhos[sys]
 		p.Systems = append(p.Systems, systemSkill(sys, rs, split))
 		if withheld[sys] {
 			var kept []analysis.GradeRow
@@ -98,6 +102,7 @@ func buildProjections(r analysis.Reader, from, through, split time.Time) Project
 					kept = append(kept, row)
 				}
 			}
+			clean[sys] = report.DailyRho(kept)
 			p.Withheld = append(p.Withheld, systemSkill(sys, kept, split))
 		}
 	}
@@ -115,6 +120,12 @@ func buildProjections(r analysis.Reader, from, through, split time.Time) Project
 		for _, b := range p.Systems[i+1:] {
 			if pair := pairSkill(a.System, b.System, rhos[a.System], rhos[b.System]); pair.Days > 0 {
 				p.Pairs = append(p.Pairs, pair)
+			}
+			if !withheld[a.System] && !withheld[b.System] {
+				continue
+			}
+			if pair := pairSkill(a.System, b.System, clean[a.System], clean[b.System]); pair.Days > 0 {
+				p.WithheldPairs = append(p.WithheldPairs, pair)
 			}
 		}
 	}

@@ -34,6 +34,11 @@ type DayPlayerFP struct {
 	// resolves every flagged row (via backfillDailyFPts) before returning, so
 	// the field is unexported and never leaks to callers.
 	needsBackfill bool
+	// PointsMissing says that FPts is a placeholder zero: the row needed an MLB
+	// game log and the backfill could not get one. The soft-fail keeps the row,
+	// so a caller that reports totals uses this to say that they are low. It is
+	// not in the JSON, so no stored or printed row changes.
+	PointsMissing bool `json:"-"`
 }
 
 // DayRoster bundles every player's per-day FPts snapshot for a single date.
@@ -172,6 +177,12 @@ func (c *Client) DailyFantasyPoints(
 	// un-backfilled rows keep the same defensive zero they had before.
 	if _, err := c.backfillDailyFPts(days); err != nil {
 		fmt.Fprintf(os.Stderr, "WARNING: MLB backfill: %v\n", err)
+	}
+	for i := range days {
+		for j := range days[i].Players {
+			p := &days[i].Players[j]
+			p.PointsMissing = p.needsBackfill
+		}
 	}
 	return days, nil
 }

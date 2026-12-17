@@ -2,7 +2,7 @@
 
 **Status:** numbers only. `rosterbot season-review` wrote this file on 2026-07-30 from the stores. The text and the decisions are still to write.
 
-**Window:** 2026-07-06 to 2026-07-26 for sections 2 to 6, unless a section states a different one. A day is a UTC day.
+**Window:** 2026-07-06 to 2026-07-26 for sections 2 to 6, unless a section states a different one. A day is a UTC day, so the evening runs of a game day count for the next day.
 
 ## 1. Did the bot beat the league at lineup setting?
 
@@ -67,7 +67,7 @@ This command does not run the replay. The replay needs a Fantrax session, and it
 go run . backtest --recency-experiment --dates 2026-07-06:2026-07-26
 ```
 
-Record the realized points and the mean daily gap of each strategy. Record the base system too: the replay blends on the system in `experimentSystem` (`cmd/recency_experiment.go`), which can differ from the production system.
+Record the realized points and the mean daily gap of each strategy. Record the base system too: the replay blends on the system in `experimentSystem` (`cmd/backtest.go`), which can differ from the production system.
 
 **Decision:** (to write)
 
@@ -92,10 +92,10 @@ Alerts in the activity feed, 2026-07-06 to 2026-07-26:
 
 **Window:** 2026-07-06 to 2026-07-07. **Sample:** 6 scheduled lineup runs on 2 days with a matchup. 0 day(s) with no matchup are left out. **Source:** the run ledger for runs, the activity feed for pushes.
 
-| Regime | Days | Hourly runs / day | Lineup pushes / day | No-op share (1 − pushes ÷ runs) | Runs with no push record | Same-day repeat moves |
-|---|---|---|---|---|---|---|
-| hourly `--matchup` (2026-07-06 to 2026-07-06) | 1 | 2.0 | 2.0 | — | 0% | 33% of 3 moves |
-| today only (2026-07-07 to 2026-07-07) | 1 | 4.0 | 2.0 | 50% | 50% | 0% of 1 moves |
+| Regime | Days | Hourly runs / day | Lineup pushes / day | No-op share (runs with no push) | Same-day repeat moves |
+|---|---|---|---|---|---|
+| hourly `--matchup` (2026-07-06 to 2026-07-06) | 1 | 2.0 | 2.0 | 0% | 33% of 3 moves |
+| today only (2026-07-07 to 2026-07-07) | 1 | 4.0 | 2.0 | 50% | 0% of 1 moves |
 
 A run with no push is not always a run with no change. Since 2026-11-18 (rosterbot-jyt0.5) the bot applies a change under the push threshold and does not send it. After that day, each no-op share is an upper limit.
 

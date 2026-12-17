@@ -23,7 +23,7 @@ type season struct {
 	err          error
 }
 
-func loadSeason(lg League, year int) season {
+func loadSeason(lg League, year int, teamID string) season {
 	if lg == nil {
 		return season{err: errors.New("no Fantrax data source is configured")}
 	}
@@ -41,6 +41,11 @@ func loadSeason(lg League, year int) season {
 	}
 	if s.periods, s.teams, _, err = lg.GetScoringPeriodsAndTeams(); err != nil {
 		return fail("schedule", err)
+	}
+	// Without the team, no row is marked, and each playoff day looks like a day
+	// with no matchup.
+	if _, ok := s.teams[teamID]; !ok {
+		return fail("team", fmt.Errorf("FANTRAX_TEAM_ID %q is not a team of this league, and a renewed league has new team IDs", teamID))
 	}
 	if s.bracket, err = lg.GetPlayoffBracket(); err != nil {
 		return fail("playoff bracket", err)

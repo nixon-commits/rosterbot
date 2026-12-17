@@ -17,8 +17,10 @@ type Gate struct {
 	Missing string
 
 	From, Through time.Time
-	Summary       backtest.GateSummary
-	Supply        backtest.RotationSupply
+	// Unread is how many snapshots are in the store but could not be read.
+	Unread  int
+	Summary backtest.GateSummary
+	Supply  backtest.RotationSupply
 
 	// The alerts come from the activity feed, which keeps its records. The
 	// dedup markers hold the same facts but not the date of each one.
@@ -55,11 +57,12 @@ func buildGate(src Sources, f feed, from, through time.Time) Gate {
 		dates = append(dates, d)
 		days = append(days, fantrax.DayRoster{Date: d})
 	}
-	st := readOnlySnapshots{src.Snapshots}
+	st := newSnapshotReader(src.Snapshots)
 	g.Summary = backtest.SummarizeGSGate(st, src.SnapshotDir, dates)
+	g.Unread = st.failed
 	if g.Summary.DaysWithSnapshot == 0 {
-		g.Missing = fmt.Sprintf("no usable projection snapshot in the %d days of the window (%d stale)",
-			g.Summary.Days, g.Summary.DaysStale)
+		g.Missing = fmt.Sprintf("no usable projection snapshot in the %d days of the window (%d stale, %d could not be read)",
+			g.Summary.Days, g.Summary.DaysStale, g.Unread)
 		return g
 	}
 	// Only the rotation half of the roster shape is read. It comes from the
