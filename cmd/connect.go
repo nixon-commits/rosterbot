@@ -118,6 +118,7 @@ func runConnect(cmd *cobra.Command, args []string) error {
 		teams:    myTeams,
 		leagueID: os.Getenv("FANTRAX_LEAGUE_ID"),
 		leagues:  myLeagues,
+		rules:    leagueRules,
 		feed:     feed,
 		push:     notifyOperator,
 		out:      out,
@@ -159,6 +160,9 @@ type connectDeps struct {
 	// lists every league of the account (cmd/connect_leagues.go).
 	leagueID string
 	leagues  func(context.Context) ([]fantrax.AccountLeague, error)
+
+	// rules reads the scoring and the slots of one league.
+	rules func(ctx context.Context, leagueID string) (fantrax.LeagueRules, error)
 
 	feed feedWriter
 	push func(string)

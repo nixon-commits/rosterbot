@@ -53,7 +53,7 @@ func TestTenantRunConfig_OriginalLeagueIsUnchangedByASecondLeague(t *testing.T) 
 }
 
 // A second league takes its own league and team, and it only proposes, also
-// with its stored consent on (until rosterbot-2d8z.2). That Emit writes nothing
+// with its stored consent on (until rosterbot-2d8z.3). That Emit writes nothing
 // with AutoApply false is TestEmit_AnotherLeagueWritesNoLineup.
 func TestTenantRunConfig_SecondLeague(t *testing.T) {
 	uid := lineupapi.UserID("tenant-1")
@@ -62,6 +62,7 @@ func TestTenantRunConfig_SecondLeague(t *testing.T) {
 		for _, other := range []bool{false, true} {
 			cfg := envConfig()
 			cfg.AutoApply = true
+			cfg.ILSlots, cfg.MinorsSlots = 6, 10
 			dir := stubDirectory{stubConns: stubConns{conn: connFor(t, uid, lineupapi.ConnVerified)},
 				user: twoLeagueUser(uid, orig, other)}
 			if err := tenantRunConfig(context.Background(), cfg, uid, dir, stubOpener{}); err != nil {
@@ -72,6 +73,10 @@ func TestTenantRunConfig_SecondLeague(t *testing.T) {
 			}
 			if cfg.AutoApply {
 				t.Errorf("original=%v other=%v: the run may write", orig, other)
+			}
+			// They are the counts of the original league.
+			if cfg.ILSlots != 0 || cfg.MinorsSlots != 0 {
+				t.Errorf("IL %d and minors %d slots came from the environment", cfg.ILSlots, cfg.MinorsSlots)
 			}
 		}
 	}

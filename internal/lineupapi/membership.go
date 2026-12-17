@@ -71,7 +71,20 @@ type Membership struct {
 	// It is not on the wire: MembershipOut does not have it.
 	ConsentRecorded bool `json:"consent_recorded,omitempty"`
 
+	// Support is what connect found when it last read the rules of this league.
+	// nil means that nobody read them, which is not the same as "no". Connect is
+	// the only writer. A run does not read it: each run checks the rules itself.
+	Support *LeagueSupport `json:"support,omitempty"`
+
 	AddedAt time.Time `json:"added_at"`
+}
+
+// LeagueSupport says if RosterBot can manage a league, from its own rules
+// (fantrax.LeagueRules). Reason is empty for a league that is supported.
+type LeagueSupport struct {
+	Supported bool      `json:"supported"`
+	Reason    string    `json:"reason,omitempty"`
+	CheckedAt time.Time `json:"checked_at"`
 }
 
 // ErrInvalidMembership reports a Fantrax membership that cannot be stored: the
@@ -217,6 +230,7 @@ func (u *User) SetLeagueAutoApply(league string, on bool) bool {
 // For a league that is already stored:
 //   - the display name is replaced, because Fantrax is the authority for it;
 //   - AddedAt is kept;
+//   - Support is replaced, unless m has none: then the last answer is kept;
 //   - AutoApply is kept if the team is the same. A connect that runs again
 //     must not remove a consent that the user gave.
 //   - AutoApply becomes false if the team is different. Consent to write to
@@ -236,6 +250,9 @@ func (u *User) UpsertFantraxMembership(m Membership) error {
 			continue
 		}
 		m.AddedAt = have.AddedAt
+		if m.Support == nil {
+			m.Support = have.Support
+		}
 		m.AutoApply, m.ConsentRecorded = false, false
 		if have.TeamID == m.TeamID {
 			m.AutoApply, m.ConsentRecorded = have.AutoApply, have.ConsentRecorded
@@ -345,6 +362,12 @@ type MembershipOut struct {
 	Writable    bool          `json:"writable"`
 	AutoApply   bool          `json:"auto_apply"`
 	AddedAt     wiretime.Time `json:"added_at"`
+
+	// These three are absent if nobody read the rules of the league yet.
+	// UnsupportedReason is present only if Supported is false.
+	Supported         *bool          `json:"supported,omitempty"`
+	UnsupportedReason string         `json:"unsupported_reason,omitempty"`
+	RulesCheckedAt    *wiretime.Time `json:"rules_checked_at,omitempty"`
 }
 
 // MembershipsOut projects the stored memberships onto the wire type. Every
@@ -358,7 +381,7 @@ type MembershipOut struct {
 func MembershipsOut(ms []Membership) []MembershipOut {
 	out := make([]MembershipOut, 0, len(ms))
 	for _, m := range ms {
-		out = append(out, MembershipOut{
+		o := MembershipOut{
 			Platform:    m.Platform,
 			LeagueID:    m.LeagueID,
 			TeamID:      m.TeamID,
@@ -366,7 +389,12 @@ func MembershipsOut(ms []Membership) []MembershipOut {
 			Writable:    m.Writable,
 			AutoApply:   m.AutoApply,
 			AddedAt:     wiretime.New(m.AddedAt),
-		})
+		}
+		if s := m.Support; s != nil {
+			o.Supported, o.UnsupportedReason = new(s.Supported), s.Reason
+			o.RulesCheckedAt = new(wiretime.New(s.CheckedAt))
+		}
+		out = append(out, o)
 	}
 	return out
 }

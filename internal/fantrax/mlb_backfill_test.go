@@ -1,13 +1,10 @@
 package fantrax
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -315,26 +312,12 @@ func itoa(n int) string {
 	return string(buf[i:])
 }
 
-// writeScoringCache pre-populates a Client's cache directory with hitter
-// and pitcher scoring weights so GetScoringWeights / GetPitcherScoringWeights
-// return immediately without hitting the network.
+// writeScoringCache stores league rules with these weights, so the reads of the
+// weights need no request. The slots are filler: rules without them are refused.
 func writeScoringCache(t *testing.T, dir, leagueID string, hitter, pitcher ScoringWeights) {
 	t.Helper()
-	writeCacheFile := func(key string, data any) {
-		path := filepath.Join(dir, key+".json")
-		b, err := json.MarshalIndent(struct {
-			FetchedAt time.Time `json:"fetched_at"`
-			Data      any       `json:"data"`
-		}{FetchedAt: time.Now(), Data: data}, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, b, 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeCacheFile("fantrax-hitter-scoring-"+leagueID, hitter)
-	writeCacheFile("fantrax-pitcher-scoring-"+leagueID, pitcher)
+	storeRules(t, dir, LeagueRules{LeagueID: leagueID, HitterScoring: hitter, PitcherScoring: pitcher,
+		HitterSlots: []Slot{{PosID: "014", PosName: "UT"}}, PitcherSlots: []Slot{{PosID: "017", PosName: "P"}}}, 0)
 }
 
 // newTestBackfillClient constructs a Client with the bare minimum state the

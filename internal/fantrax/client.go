@@ -14,7 +14,6 @@ import (
 	"github.com/nixon-commits/rosterbot/internal/positions"
 	"github.com/nixon-commits/rosterbot/internal/scoring"
 	"github.com/nixon-commits/rosterbot/internal/teams"
-	gofantrax "github.com/pmurley/go-fantrax"
 	"github.com/pmurley/go-fantrax/auth_client"
 	"github.com/pmurley/go-fantrax/models"
 )
@@ -176,20 +175,16 @@ var pitcherPosNameToID = map[string]string{
 	"P":  positions.P,
 }
 
-// Client wraps the go-fantrax libraries.
+// Client wraps the go-fantrax library.
 type Client struct {
-	public   *gofantrax.Client
 	auth     *auth_client.Client
 	leagueID string
 	teamID   string
 
-	// leagueInfoMu guards leagueInfo, an in-memory cache of the league
-	// configuration response. Four slot/scoring fetches share it, and
-	// lineuprun's LoadInputs phase now issues those four concurrently — so
-	// this needs the same guard the two memos below already carry. Without
-	// it a cold-cache run races two writers on the pointer.
-	leagueInfoMu sync.Mutex
-	leagueInfo   *gofantrax.LeagueInfo
+	// rulesMu guards rulesMemo, the rules of this league (league_rules.go). It
+	// is nil until the first read that works.
+	rulesMu   sync.Mutex
+	rulesMemo *LeagueRules
 
 	// matchupsMu guards matchupsMemo, an in-memory cache of the
 	// season-wide matchups response. The result is reused across all
@@ -233,15 +228,10 @@ func (c *Client) SetCache(cacheDir string) {
 	c.cacheDir = cacheDir
 }
 
-// NewClient creates both the public (read) and auth (read+write) Fantrax clients.
+// NewClient creates the signed-in Fantrax client.
 func NewClient(leagueID, teamID string) (*Client, error) {
 	if err := os.MkdirAll(auth_client.CacheDir, 0755); err != nil {
 		return nil, fmt.Errorf("create cache dir: %w", err)
-	}
-
-	pub, err := gofantrax.NewClient(leagueID, false)
-	if err != nil {
-		return nil, fmt.Errorf("fantrax public client: %w", err)
 	}
 
 	authc, err := auth_client.NewClient(leagueID, false)
@@ -250,35 +240,10 @@ func NewClient(leagueID, teamID string) (*Client, error) {
 	}
 
 	return &Client{
-		public:   pub,
 		auth:     authc,
 		leagueID: leagueID,
 		teamID:   teamID,
 	}, nil
-}
-
-// getLeagueInfo returns cached league info, fetching it on first call.
-// Safe for concurrent use: the lock spans the fetch as well as the read, so a
-// cold start issues one upstream request rather than one per caller.
-func (c *Client) getLeagueInfo() (*gofantrax.LeagueInfo, error) {
-	c.leagueInfoMu.Lock()
-	defer c.leagueInfoMu.Unlock()
-	if c.leagueInfo != nil {
-		return c.leagueInfo, nil
-	}
-	info, err := c.public.GetLeagueInfo(c.leagueID)
-	if err != nil {
-		return nil, err
-	}
-	// Fantrax can refuse this request with HTTP status 200 and an error body,
-	// which the fork decodes into an empty value with no error. Measured on
-	// 2026-12-15: "This API requires an API key."
-	if len(info.RosterInfo.PositionConstraints) == 0 || len(info.ScoringSystem.ScoringCategorySettings) == 0 {
-		return nil, fmt.Errorf("league %s: the Fantrax answer has no roster slots or no scoring settings; "+
-			"Fantrax can refuse this request (it can require an API key)", c.leagueID)
-	}
-	c.leagueInfo = info
-	return info, nil
 }
 
 // allMatchups returns the season-wide matchups response, fetched once per
@@ -429,15 +394,19 @@ func (c *Client) fetchRosterForPeriod(period DailyPeriod, keep func(models.Roste
 
 // SlotCounts holds slot usage for IL and Minors roster sections (all players, not just hitters).
 type SlotCounts struct {
-	ILUsed         int
-	ILCapacity     int
-	MinorsUsed     int
-	MinorsCapacity int
+	ILUsed     int
+	MinorsUsed int
+
+	// The capacities come from the rules of the league. nil means that the
+	// league did not give the count, and zero means that it has no such slots.
+	ILCapacity     *int
+	MinorsCapacity *int
 }
 
 // GetFullRoster returns every rostered player — hitters and pitchers, across
 // all four sections including IL and Minors — plus slot usage counts.
-// Capacity must be set externally via config (FANTRAX_IL_SLOTS, FANTRAX_MINORS_SLOTS).
+// The capacities come from GetLeagueRules, so a league that is not supported
+// gives an error.
 //
 // This was hitters-only until rosterbot-2hc, which meant roster.CheckRoster's
 // four alert types could never fire for a pitcher: an ace stranded in an IL slot
@@ -446,7 +415,11 @@ type SlotCounts struct {
 // see him either. The filter looked like an oversight rather than a decision —
 // every alert type is as meaningful for a pitcher as for a hitter.
 func (c *Client) GetFullRoster() ([]Player, SlotCounts, error) {
-	var counts SlotCounts
+	rules, err := c.GetLeagueRules()
+	if err != nil {
+		return nil, SlotCounts{}, err
+	}
+	counts := SlotCounts{ILCapacity: rules.ILSlots, MinorsCapacity: rules.MinorsSlots}
 
 	roster, err := c.auth.GetCurrentPeriodTeamRosterInfo(c.teamID)
 	if err != nil {
@@ -647,82 +620,6 @@ func (c *Client) GetMinorsEligiblePool() ([]ProspectPoolPlayer, error) {
 		})
 	}
 	return players, nil
-}
-
-// GetActiveSlots returns the ordered list of active hitter slots for the
-// league. Cached under fantrax-hitter-slots-<leagueID> with stableTTL when
-// SetCache is on (slot configuration is set at draft and rarely changes).
-func (c *Client) GetActiveSlots() ([]Slot, error) {
-	return cachedRules(c, cache.Key(keyHitterSlots, c.leagueID), slotCount, c.fetchActiveSlots)
-}
-
-func (c *Client) fetchActiveSlots() ([]Slot, error) {
-	// Ordered: positional slots first, utility last.
-	order := []string{"C", "1B", "2B", "3B", "SS", "INF", "OF", "UT"}
-	return c.fetchSlots(order, posNameToID)
-}
-
-// fetchSlots fetches league info and expands its position constraints into
-// the ordered active-slot list for a given position order + name→ID map.
-// Shared by fetchActiveSlots (hitter order + posNameToID) and
-// fetchPitcherSlots (pitcher_roster.go; {"SP","RP","P"} + pitcherPosNameToID),
-// which differ only in those two inputs.
-func (c *Client) fetchSlots(order []string, nameToID map[string]string) ([]Slot, error) {
-	info, err := c.getLeagueInfo()
-	if err != nil {
-		return nil, fmt.Errorf("get league info: %w", err)
-	}
-
-	var slots []Slot
-	for _, name := range order {
-		posID, ok := nameToID[name]
-		if !ok {
-			continue
-		}
-		constraint, ok := info.RosterInfo.PositionConstraints[name]
-		if !ok {
-			continue
-		}
-		for i := 0; i < constraint.MaxActive; i++ {
-			slots = append(slots, Slot{PosID: posID, PosName: name})
-		}
-	}
-	return slots, nil
-}
-
-// GetScoringWeights returns hitting stat short-names → point values.
-// Cached under fantrax-hitter-scoring-<leagueID> with stableTTL.
-func (c *Client) GetScoringWeights() (ScoringWeights, error) {
-	return cachedRules(c, cache.Key(keyHitterScoring, c.leagueID), weightCount, c.fetchScoringWeights)
-}
-
-func (c *Client) fetchScoringWeights() (ScoringWeights, error) {
-	return c.fetchWeightsForGroup("BASEBALL_HITTING")
-}
-
-// fetchWeightsForGroup fetches league info and reduces it to the stat
-// short-name → point-value weights for a single scoring group code
-// (e.g. "BASEBALL_HITTING" or "BASEBALL_PITCHING"). Shared by
-// fetchScoringWeights and fetchPitcherScoringWeights (pitcher_roster.go),
-// which differ only in the group code.
-func (c *Client) fetchWeightsForGroup(code string) (ScoringWeights, error) {
-	info, err := c.getLeagueInfo()
-	if err != nil {
-		return nil, fmt.Errorf("get league info: %w", err)
-	}
-
-	weights := make(ScoringWeights)
-	for _, setting := range info.ScoringSystem.ScoringCategorySettings {
-		if setting.Group.Code != code {
-			continue
-		}
-		for _, cfg := range setting.Configs {
-			if cfg.Points != 0 {
-				weights[cfg.ScoringCategory.ShortName] = cfg.Points
-			}
-		}
-	}
-	return weights, nil
 }
 
 // ApplyLineup sends the updated lineup to Fantrax for the given scoring period.

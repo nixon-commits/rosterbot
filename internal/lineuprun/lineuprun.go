@@ -16,6 +16,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/nixon-commits/rosterbot/internal/alertmarker"
@@ -28,6 +29,7 @@ import (
 	"github.com/nixon-commits/rosterbot/internal/progress"
 	"github.com/nixon-commits/rosterbot/internal/projections"
 	"github.com/nixon-commits/rosterbot/internal/roster"
+	"github.com/nixon-commits/rosterbot/internal/scoring"
 	"golang.org/x/term"
 )
 
@@ -391,8 +393,15 @@ func Run(ctx context.Context, ft LineupClient, cfg *config.Config, opts Options)
 		if err != nil {
 			return result, fmt.Errorf("get full roster: %w", err)
 		}
-		counts.ILCapacity = cfg.ILSlots
-		counts.MinorsCapacity = cfg.MinorsSlots
+		// The environment values belong to the original league. They are used
+		// only if the league did not give a count, and tenantRunConfig clears
+		// them for another league.
+		if counts.ILCapacity == nil && cfg.ILSlots > 0 {
+			counts.ILCapacity = &cfg.ILSlots
+		}
+		if counts.MinorsCapacity == nil && cfg.MinorsSlots > 0 {
+			counts.MinorsCapacity = &cfg.MinorsSlots
+		}
 		alerts := roster.CheckRoster(fullRoster, counts)
 		if len(alerts) > 0 {
 			fmt.Fprintln(out, "\n=== Roster Alerts ===")
@@ -437,6 +446,11 @@ func Run(ctx context.Context, ft LineupClient, cfg *config.Config, opts Options)
 	pitcherRoster, pitcherSlots, pitcherScoring := inputs.PitcherRoster, inputs.PitcherSlots, inputs.PitcherScoring
 	currentPeriod, periodErr := inputs.CurrentPeriod, inputs.PeriodErr
 	periods, periodsErr := inputs.Periods, inputs.PeriodsErr
+	// The league pays for these, and no projection includes them. Say so,
+	// because an expected total does not show what is missing from it.
+	if missing := scoring.NotProjected(hitterScoring, pitcherScoring); len(missing) > 0 {
+		fmt.Fprintf(out, "Scored but not projected: %s\n", strings.Join(missing, ", "))
+	}
 
 	// --- Hitter projections (shared across dates) ---
 	prog.Start("Projections")

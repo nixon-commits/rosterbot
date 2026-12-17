@@ -109,7 +109,7 @@ func (cfg Config) requireLeagueView(w http.ResponseWriter, r *http.Request) (Lea
 //
 // For the original league it has the same effect as POST /v1/me/preferences.
 // For another league the choice is stored, and runs only propose until
-// rosterbot-2d8z.2 (ResolveRunTarget).
+// rosterbot-2d8z.3 (ResolveRunTarget).
 func (cfg Config) handleSetLeaguePreferences(w http.ResponseWriter, r *http.Request) {
 	caller := CallerFrom(r.Context())
 	if caller.UserID == "" {

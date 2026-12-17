@@ -42,25 +42,3 @@ func (c *Client) GetPitcherRosterForPeriod(period DailyPeriod) ([]Player, error)
 func (c *Client) fetchPitcherRosterForPeriod(period DailyPeriod) ([]Player, error) {
 	return c.fetchRosterForPeriod(period, isPitcher)
 }
-
-// GetPitcherSlots returns the ordered list of active pitcher slots for the
-// league. Cached under fantrax-pitcher-slots-<leagueID> with stableTTL.
-func (c *Client) GetPitcherSlots() ([]Slot, error) {
-	return cachedRules(c, cache.Key(keyPitcherSlots, c.leagueID), slotCount, c.fetchPitcherSlots)
-}
-
-func (c *Client) fetchPitcherSlots() ([]Slot, error) {
-	// Ordered: specific slots first, generic last.
-	order := []string{"SP", "RP", "P"}
-	return c.fetchSlots(order, pitcherPosNameToID)
-}
-
-// GetPitcherScoringWeights returns pitching stat short-names → point values.
-// Cached under fantrax-pitcher-scoring-<leagueID> with stableTTL.
-func (c *Client) GetPitcherScoringWeights() (ScoringWeights, error) {
-	return cachedRules(c, cache.Key(keyPitcherScoring, c.leagueID), weightCount, c.fetchPitcherScoringWeights)
-}
-
-func (c *Client) fetchPitcherScoringWeights() (ScoringWeights, error) {
-	return c.fetchWeightsForGroup("BASEBALL_PITCHING")
-}

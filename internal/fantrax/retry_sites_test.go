@@ -93,6 +93,7 @@ func TestWithRetry_WrapsOnlyIdempotentReads(t *testing.T) {
 		{fn: "bracketWithRetry", label: "getPlayoffBracket"}:                "pure read of the PLAYOFFS view, merged beside getAllMatchups (rosterbot-0lyz)",
 		{fn: "fetchPeriodSnapshot", label: "getTeamRosterInfoRaw"}:          "pure roster read; ~35 per windowed recency fetch (rosterbot-exaf)",
 		{fn: "getPlayerGSSnapshotForPeriod", label: "getTeamRosterInfoRaw"}: "same pure roster read, reached by the GS walk (rosterbot-exaf)",
+		{fn: "loadLeagueRules", label: "getLeagueRules"}:                    "pure read of the league rules page (rosterbot-2d8z.2)",
 	}
 
 	got := wrappedCalls(t)

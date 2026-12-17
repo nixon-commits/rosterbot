@@ -300,6 +300,23 @@ func Run(t *testing.T, newStore func(t *testing.T) lineupapi.UserStore) {
 		}
 	})
 
+	// A store that loses this shows the league as "not checked" after each
+	// connect, and nothing else fails.
+	t.Run("ClaimFantraxMembershipStoresTheLeagueSupport", func(t *testing.T) {
+		s, alice := seed(t)
+		at := time.Date(2026, 12, 15, 19, 0, 0, 0, time.UTC)
+		m := lineupapi.Membership{Platform: lineupapi.PlatformFantrax, LeagueID: "lg-2", TeamID: "team-2",
+			Support: &lineupapi.LeagueSupport{Reason: "why", CheckedAt: at}}
+		if err := s.ClaimFantraxMembership(ctx, alice.ID, m); err != nil {
+			t.Fatal(err)
+		}
+		got, _, _ := s.GetUser(ctx, alice.ID)
+		sup := got.Memberships[0].Support
+		if sup == nil || sup.Supported || sup.Reason != "why" || !sup.CheckedAt.Equal(at) {
+			t.Fatalf("support = %+v, want the stored one", sup)
+		}
+	})
+
 	t.Run("ClaimFantraxMembershipSharesTheTeamClaimWithClaimTeam", func(t *testing.T) {
 		s, alice := seed(t)
 		bob := newUser("bob")

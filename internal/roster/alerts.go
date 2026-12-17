@@ -23,8 +23,8 @@ type Alert struct {
 // It suppresses "move to IL/Minors" alerts when the corresponding slots are full.
 // SlotCounts covers all players (hitters + pitchers), not just the hitters passed in.
 func CheckRoster(players []fantrax.Player, counts fantrax.SlotCounts) []Alert {
-	ilFull := counts.ILCapacity > 0 && counts.ILUsed >= counts.ILCapacity
-	minorsFull := counts.MinorsCapacity > 0 && counts.MinorsUsed >= counts.MinorsCapacity
+	ilFull := counts.ILCapacity != nil && counts.ILUsed >= *counts.ILCapacity
+	minorsFull := counts.MinorsCapacity != nil && counts.MinorsUsed >= *counts.MinorsCapacity
 
 	var alerts []Alert
 	for _, p := range players {
