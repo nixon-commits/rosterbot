@@ -270,6 +270,13 @@ func (c *Client) getLeagueInfo() (*gofantrax.LeagueInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Fantrax can refuse this request with HTTP status 200 and an error body,
+	// which the fork decodes into an empty value with no error. Measured on
+	// 2026-12-15: "This API requires an API key."
+	if len(info.RosterInfo.PositionConstraints) == 0 || len(info.ScoringSystem.ScoringCategorySettings) == 0 {
+		return nil, fmt.Errorf("league %s: the Fantrax answer has no roster slots or no scoring settings; "+
+			"Fantrax can refuse this request (it can require an API key)", c.leagueID)
+	}
 	c.leagueInfo = info
 	return info, nil
 }
@@ -646,7 +653,7 @@ func (c *Client) GetMinorsEligiblePool() ([]ProspectPoolPlayer, error) {
 // league. Cached under fantrax-hitter-slots-<leagueID> with stableTTL when
 // SetCache is on (slot configuration is set at draft and rarely changes).
 func (c *Client) GetActiveSlots() ([]Slot, error) {
-	return cached(c, cache.Key(keyHitterSlots, c.leagueID), tierStable, c.fetchActiveSlots)
+	return cachedRules(c, cache.Key(keyHitterSlots, c.leagueID), slotCount, c.fetchActiveSlots)
 }
 
 func (c *Client) fetchActiveSlots() ([]Slot, error) {
@@ -686,7 +693,7 @@ func (c *Client) fetchSlots(order []string, nameToID map[string]string) ([]Slot,
 // GetScoringWeights returns hitting stat short-names → point values.
 // Cached under fantrax-hitter-scoring-<leagueID> with stableTTL.
 func (c *Client) GetScoringWeights() (ScoringWeights, error) {
-	return cached(c, cache.Key(keyHitterScoring, c.leagueID), tierStable, c.fetchScoringWeights)
+	return cachedRules(c, cache.Key(keyHitterScoring, c.leagueID), weightCount, c.fetchScoringWeights)
 }
 
 func (c *Client) fetchScoringWeights() (ScoringWeights, error) {

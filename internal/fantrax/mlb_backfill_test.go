@@ -354,7 +354,7 @@ func TestBackfillDailyFPts_NewPlayerHitter(t *testing.T) {
 		"1B": 1, "2B": 2, "TB": 1, "XBH": 2,
 		"R": 1, "RBI": 1, "BB": 1, "SB": 4, "SO": -1, "GIDP": -1, "HBP": 1,
 	}
-	writeScoringCache(t, dir, leagueID, hitterW, ScoringWeights{})
+	writeScoringCache(t, dir, leagueID, hitterW, ScoringWeights{"K": 1})
 
 	// Stub MLB game log server returning Moreno's actual May 21 line.
 	srv := gameLogServer(t, map[string]map[string]any{
@@ -408,7 +408,7 @@ func TestBackfillDailyFPts_TwoWayPitchingCross(t *testing.T) {
 	pitcherW := ScoringWeights{
 		"IP": 3, "K": 1, "BB": -1, "H": -1, "ER": -2, "W": 5,
 	}
-	writeScoringCache(t, dir, leagueID, ScoringWeights{}, pitcherW)
+	writeScoringCache(t, dir, leagueID, ScoringWeights{"1B": 1}, pitcherW)
 
 	// Ohtani's actual May 20 pitching: 5 IP, 0 ER, 4 K, 2 BB, 3 H, 1 W → 19 FPts.
 	srv := gameLogServer(t, map[string]map[string]any{
@@ -454,7 +454,7 @@ func TestBackfillDailyFPts_TwoWayPitchingCross(t *testing.T) {
 func TestBackfillDailyFPts_OffDay(t *testing.T) {
 	dir := t.TempDir()
 	leagueID := "TESTLG"
-	writeScoringCache(t, dir, leagueID, ScoringWeights{"1B": 1, "TB": 1}, ScoringWeights{})
+	writeScoringCache(t, dir, leagueID, ScoringWeights{"1B": 1, "TB": 1}, ScoringWeights{"K": 1})
 
 	// Game log has a game on a DIFFERENT date — the target date is an off day.
 	srv := gameLogServer(t, map[string]map[string]any{
@@ -500,7 +500,7 @@ func TestBackfillDailyFPts_OffDay(t *testing.T) {
 func TestBackfillDailyFPts_NameResolveMiss(t *testing.T) {
 	dir := t.TempDir()
 	leagueID := "TESTLG"
-	writeScoringCache(t, dir, leagueID, ScoringWeights{"1B": 1}, ScoringWeights{})
+	writeScoringCache(t, dir, leagueID, ScoringWeights{"1B": 1}, ScoringWeights{"K": 1})
 
 	prevResolver := resolveBackfillNames
 	// Resolver returns empty map — no match.
@@ -689,7 +689,7 @@ func TestMLBDailyFPts_BuildsSeriesFromGameLog(t *testing.T) {
 		"1B": 1, "2B": 2, "TB": 1, "XBH": 2,
 		"R": 1, "RBI": 1, "BB": 1, "SB": 4, "SO": -1, "GIDP": -1, "HBP": 1,
 	}
-	writeScoringCache(t, dir, leagueID, hitterW, ScoringWeights{})
+	writeScoringCache(t, dir, leagueID, hitterW, ScoringWeights{"K": 1})
 
 	srv := gameLogServer(t, map[string]map[string]any{
 		"2026-05-20": {"hits": 1, "runs": 1},
@@ -751,7 +751,7 @@ func TestMLBDailyFPts_BuildsSeriesFromGameLog(t *testing.T) {
 func TestMLBDailyFPts_ExcludesGamesOutsideRange(t *testing.T) {
 	dir := t.TempDir()
 	leagueID := "TESTLG"
-	writeScoringCache(t, dir, leagueID, ScoringWeights{"1B": 1, "TB": 1}, ScoringWeights{})
+	writeScoringCache(t, dir, leagueID, ScoringWeights{"1B": 1, "TB": 1}, ScoringWeights{"K": 1})
 
 	srv := gameLogServer(t, map[string]map[string]any{
 		"2026-05-01": {"hits": 1}, // before range
@@ -794,7 +794,7 @@ func TestMLBDailyFPts_ExcludesGamesOutsideRange(t *testing.T) {
 func TestMLBDailyFPts_SkipsUnresolvableNameWithoutFailing(t *testing.T) {
 	dir := t.TempDir()
 	leagueID := "TESTLG"
-	writeScoringCache(t, dir, leagueID, ScoringWeights{"1B": 1, "TB": 1}, ScoringWeights{})
+	writeScoringCache(t, dir, leagueID, ScoringWeights{"1B": 1, "TB": 1}, ScoringWeights{"K": 1})
 
 	srv := gameLogServer(t, map[string]map[string]any{"2026-05-20": {"hits": 1}})
 	defer srv.Close()
@@ -829,7 +829,7 @@ func TestMLBDailyFPts_SkipsUnresolvableNameWithoutFailing(t *testing.T) {
 func TestBackfillDailyFPts_SeparatesUnresolvedFromFetchFailure(t *testing.T) {
 	dir := t.TempDir()
 	leagueID := "TESTLG"
-	writeScoringCache(t, dir, leagueID, ScoringWeights{"1B": 1, "TB": 1}, ScoringWeights{})
+	writeScoringCache(t, dir, leagueID, ScoringWeights{"1B": 1, "TB": 1}, ScoringWeights{"K": 1})
 
 	// The game-log endpoint fails for every request, so the player who DOES
 	// resolve still can't be backfilled.
