@@ -2,7 +2,8 @@
 
 Date: 2026-12-15
 Bead: `rosterbot-10r4`
-Status: Draft. The user did not approve it yet.
+Status: Approved by the user on 2026-12-17, with the recommendation for each of
+D1 to D4.
 Extends `2026-08-21-sleeper-memberships-design.md` and
 `2026-09-22-sleeper-multi-league-pickups-offers-design.md`.
 
@@ -399,7 +400,9 @@ Do step 5 before the operator's leagues roll over. This can start in January
 Step 1 touches `layout.go`, and step 3 touches the API configuration. Another
 session changes `internal/lineupapi/infra.go`. No step here touches that file.
 
-## Decisions for the user
+## Decisions
+
+The user approved each recommendation on 2026-12-17.
 
 | # | Question | Recommendation |
 |---|---|---|
