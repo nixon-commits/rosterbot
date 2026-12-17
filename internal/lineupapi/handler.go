@@ -49,6 +49,9 @@ type Config struct {
 	Output        OutputStore
 	Progress      ProgressStore
 	Infra         InfraLister
+	// Seasons gives GET /v1/infra the bounds of the baseball season. Nil is
+	// valid: the page then judges every artifact as if it is in season.
+	Seasons       SeasonSource
 	Trades        ObjectStore
 	TradeValues   ObjectStore
 	AvailablePool ObjectStore

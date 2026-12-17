@@ -440,6 +440,11 @@ func runGrade(cmd *cobra.Command, args []string) error {
 		for _, m := range skips {
 			fmt.Printf("[dry-run] %s: nothing to grade (%s)\n", m.Dt, m.Reason)
 		}
+		for _, e := range gapExcluded {
+			if e.NoMatchup {
+				fmt.Printf("[dry-run] %s: no scoring matchup, would mark\n", e.Date.Format(gradeDateFmt))
+			}
+		}
 		return nil
 	}
 
@@ -479,6 +484,9 @@ func runGrade(cmd *cobra.Command, args []string) error {
 	if gapErr == nil {
 		if err := recordLineupGaps(ft, gapDays); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: lineup gaps not written: %v\n", err)
+		}
+		if err := recordNoMatchups(gapExcluded); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: no-matchup markers not written: %v\n", err)
 		}
 	}
 	return nil
@@ -581,6 +589,34 @@ func recordLineupGaps(ft *fantrax.Client, days []fantrax.DayRoster) error {
 		return fmt.Errorf("init lineup gap store: %w", err)
 	}
 	return writeLineupGaps(w, results)
+}
+
+// recordNoMatchups is writeNoMatchupMarkers against the real store.
+func recordNoMatchups(excluded []backtest.ExcludedDay) error {
+	if len(excluded) == 0 {
+		return nil
+	}
+	w, err := statestore.FromEnv().LineupGapWriter()
+	if err != nil {
+		return fmt.Errorf("init lineup gap store: %w", err)
+	}
+	return writeNoMatchupMarkers(w, excluded)
+}
+
+// writeNoMatchupMarkers marks each day on which the team had no scoring matchup
+// in the Lineup Gap Store, so that the Infra page does not count it as missed.
+func writeNoMatchupMarkers(w lineupgap.Writer, excluded []backtest.ExcludedDay) error {
+	for _, e := range excluded {
+		if !e.NoMatchup {
+			continue
+		}
+		dt := e.Date.UTC().Format(gradeDateFmt)
+		if err := w.WriteNoMatchup(e.Date, lineupgap.NoMatchup{Dt: dt, Reason: e.Reason, WrittenAt: time.Now().UTC()}); err != nil {
+			return fmt.Errorf("write no-matchup marker %s: %w", dt, err)
+		}
+		fmt.Printf("marked %s as a day with no scoring matchup\n", dt)
+	}
+	return nil
 }
 
 // writeLineupGaps maps lineup-grade results to store rows, one partition per

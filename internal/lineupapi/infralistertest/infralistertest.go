@@ -27,6 +27,7 @@ import (
 
 	"github.com/nixon-commits/rosterbot/internal/analysis"
 	"github.com/nixon-commits/rosterbot/internal/lineupapi"
+	"github.com/nixon-commits/rosterbot/internal/lineupgap"
 )
 
 // Seed plants one object at prefix+remainder through the adapter's own
@@ -88,6 +89,22 @@ func Run(t *testing.T, newLister func(t *testing.T) (lineupapi.InfraLister, stri
 		}
 		if want := []string{"2026-08-02"}; !reflect.DeepEqual(got.SkippedDays, want) {
 			t.Fatalf("SkippedDays = %v, want %v — a marker beside real rows must NOT count", got.SkippedDays, want)
+		}
+	})
+
+	// The second marker name (rosterbot-3wg5). The two names are from two
+	// packages, so each lister must know both.
+	t.Run("NoMatchupMarkerIsASkippedDay", func(t *testing.T) {
+		lister, prefix, seed := newLister(t)
+		seed("dt=2026-09-13/gaps.ndjson", []byte(`{"gap":-1}`+"\n"))
+		seed("dt=2026-09-13/"+lineupgap.NoMatchupFilename, []byte(`{}`))
+		seed("dt=2026-09-14/"+lineupgap.NoMatchupFilename, []byte(`{}`))
+		got, err := lister.ListPrefix(ctx, prefix)
+		if err != nil {
+			t.Fatalf("ListPrefix: %v", err)
+		}
+		if want := []string{"2026-09-14"}; !reflect.DeepEqual(got.SkippedDays, want) {
+			t.Fatalf("SkippedDays = %v, want %v", got.SkippedDays, want)
 		}
 	})
 }

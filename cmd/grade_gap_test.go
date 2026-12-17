@@ -10,8 +10,17 @@ import (
 )
 
 type fakeGapWriter struct {
-	rows []lineupgap.Row
-	err  error
+	rows    []lineupgap.Row
+	markers []lineupgap.NoMatchup
+	err     error
+}
+
+func (f *fakeGapWriter) WriteNoMatchup(_ time.Time, m lineupgap.NoMatchup) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.markers = append(f.markers, m)
+	return nil
 }
 
 func (f *fakeGapWriter) WriteGaps(date time.Time, rows []lineupgap.Row) error {
@@ -80,5 +89,26 @@ func TestLineupGapCoverageLines_NamesEachExcludedDay(t *testing.T) {
 	}
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+// Only a day with no matchup gets a marker. A day outside the league's period
+// list does not: after a year rollover that is every day of last season, and a
+// marker there would hide a day that the job really missed.
+func TestWriteNoMatchupMarkers_MarksOnlyNoMatchupDays(t *testing.T) {
+	w := &fakeGapWriter{}
+	day := func(d int) time.Time { return time.Date(2026, 9, d, 0, 0, 0, 0, time.UTC) }
+	err := writeNoMatchupMarkers(w, []backtest.ExcludedDay{
+		{Date: day(14), Reason: "bye or eliminated", NoMatchup: true},
+		{Date: day(28), Reason: "outside the league's scoring periods"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(w.markers) != 1 || w.markers[0].Dt != "2026-09-14" || w.markers[0].Reason != "bye or eliminated" || w.markers[0].WrittenAt.IsZero() {
+		t.Errorf("markers = %+v, want one for 2026-09-14", w.markers)
+	}
+	if err := writeNoMatchupMarkers(&fakeGapWriter{err: errors.New("s3")}, []backtest.ExcludedDay{{Date: day(14), NoMatchup: true}}); err == nil {
+		t.Error("want the write error, so that the caller can report it")
 	}
 }

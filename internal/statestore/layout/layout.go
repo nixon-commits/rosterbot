@@ -112,7 +112,37 @@ type Artifact struct {
 	// captured while pending is gone), and the Daily Archive (its sources
 	// serve only what is current — see the Archive entry below).
 	NoBackfill bool
+
+	// Cadence says if the artifact is written all year or only in the baseball
+	// season. The Infra page does not judge the age of an InSeasonOnly artifact
+	// outside the season, and it does not count an off-season day as a gap
+	// (rosterbot-3wg5).
+	//
+	// Each member of All() must declare one. TestAll_EveryArtifactDeclaresACadence
+	// fails if it does not, and cmd's TestArtifactCadence_AgreesWithTheSeasonGate
+	// compares the value with the season gate of the job that writes it. An
+	// undeclared cadence reads as YearRound, so that an omission causes a false
+	// alarm and not a hidden failure.
+	Cadence Cadence
+
+	// OffSeasonMaxAge replaces MaxAge outside the season, for a YearRound
+	// artifact that fewer jobs write in the winter. Zero means that MaxAge
+	// applies all year.
+	OffSeasonMaxAge time.Duration
 }
+
+// Cadence is when the jobs that write an artifact do work.
+type Cadence int
+
+const (
+	// CadenceUndeclared is the zero value. It is not a decision.
+	CadenceUndeclared Cadence = iota
+	// YearRound artifacts are written in the winter too, so an old one is a fault.
+	YearRound
+	// InSeasonOnly artifacts come from jobs that the season gate stops outside
+	// the season (cmd/season_gate.go), so an old one in the winter is correct.
+	InSeasonOnly
+)
 
 // Day is one day's tolerance, the natural unit for daily-cadence artifacts.
 const Day = 24 * time.Hour
@@ -120,18 +150,18 @@ const Day = 24 * time.Hour
 // The table. Keep S3Prefix values in sync with cmd/sync.go's statePairs and
 // with the CDK's bucket policy.
 var (
-	Cache = Artifact{Name: "TTL Cache", S3Prefix: "cache/", LocalDir: ".cache", Durable: false}
+	Cache = Artifact{Name: "TTL Cache", S3Prefix: "cache/", LocalDir: ".cache", Durable: false, Cadence: YearRound}
 	// Analysis grades a day by joining that day's actuals against the projection
 	// snapshot the Shadow job captured for it, so a gap is re-runnable exactly
 	// when backtest/ still holds that day's capture — see RecoveryInput.
-	Analysis   = Artifact{Name: "Analysis Store", S3Prefix: "analysis/grades/", LocalDir: ".analysis", Durable: true, MaxAge: 2 * Day, Producer: "Grade", Partitioned: true, PerTenant: true, RecoveryInput: "backtest/", PerLeague: true}
-	TeamValues = Artifact{Name: "Team Value Store", S3Prefix: "analysis/team-values/", LocalDir: ".teamvalue", Durable: true, MaxAge: 2 * Day, Producer: "TeamValues", Partitioned: true, NoBackfill: true, PerLeague: true}
+	Analysis   = Artifact{Name: "Analysis Store", S3Prefix: "analysis/grades/", LocalDir: ".analysis", Durable: true, MaxAge: 2 * Day, Producer: "Grade", Partitioned: true, PerTenant: true, RecoveryInput: "backtest/", PerLeague: true, Cadence: InSeasonOnly}
+	TeamValues = Artifact{Name: "Team Value Store", S3Prefix: "analysis/team-values/", LocalDir: ".teamvalue", Durable: true, MaxAge: 2 * Day, Producer: "TeamValues", Partitioned: true, NoBackfill: true, PerLeague: true, Cadence: YearRound}
 	// FootballValues is per-player grain (unlike TeamValues' per-team
 	// aggregate), so unlike the Team Value Store it is NOT NoBackfill: both
 	// the Sleeper roster snapshot and the StatsGuy bundle are re-fetchable,
 	// so a missed day is re-runnable rather than permanently lost.
-	FootballValues = Artifact{Name: "Dynasty Value Store", S3Prefix: "analysis/football-values/", LocalDir: ".footballvalue", Durable: true, MaxAge: 2 * Day, Producer: "FootballValues", Partitioned: true}
-	LineupGaps     = Artifact{Name: "Lineup Gap Store", S3Prefix: "analysis/lineup-gaps/", LocalDir: ".lineupgap", Durable: true, MaxAge: 2 * Day, Producer: "Grade", Partitioned: true, PerTenant: true, PerLeague: true}
+	FootballValues = Artifact{Name: "Dynasty Value Store", S3Prefix: "analysis/football-values/", LocalDir: ".footballvalue", Durable: true, MaxAge: 2 * Day, Producer: "FootballValues", Partitioned: true, Cadence: YearRound}
+	LineupGaps     = Artifact{Name: "Lineup Gap Store", S3Prefix: "analysis/lineup-gaps/", LocalDir: ".lineupgap", Durable: true, MaxAge: 2 * Day, Producer: "Grade", Partitioned: true, PerTenant: true, PerLeague: true, Cadence: InSeasonOnly}
 	// The Daily Archive is NoBackfill for the same reason the Team Value Store
 	// is, one level upstream: it captures point-in-time reads of feeds that
 	// publish no history. HKB serves current rankings, FanGraphs serves the
@@ -146,13 +176,19 @@ var (
 	// TODAY'S data and write it under a historical partition. That fills the gap
 	// on this page while making the archive silently wrong, which is strictly
 	// worse than the gap.
-	Archive      = Artifact{Name: "Daily Archive", S3Prefix: "archive/", LocalDir: ".archive", Durable: true, MaxAge: 2 * Day, Producer: "Archive", Partitioned: true, NoBackfill: true}
-	Backtest     = Artifact{Name: "Projection Snapshots", S3Prefix: "backtest/", LocalDir: ".backtest", Durable: true, MaxAge: 2 * Day, Producer: "Lineup", PerTenant: true, PerLeague: true}
-	RunLedger    = Artifact{Name: "Run Ledger", S3Prefix: "runledger/", LocalDir: ".lineup/runs", Durable: true, MaxAge: 6 * time.Hour, Producer: "Lineup", PerTenant: true}
-	RunOutput    = Artifact{Name: "Run Output", S3Prefix: "runs/", LocalDir: ".lineup/outputs", Durable: true, MaxAge: 6 * time.Hour, Producer: "Lineup", PerTenant: true}
-	Notification = Artifact{Name: "Notifications", S3Prefix: "notifications/", LocalDir: ".lineup/notifications", Durable: true, MaxAge: 7 * Day, Producer: "", PerTenant: true}
-	Lineup       = Artifact{Name: "Published Lineup", S3Prefix: "lineup/", LocalDir: ".lineup", Durable: true, MaxAge: 6 * time.Hour, Producer: "Lineup", PerTenant: true, PerLeague: true}
-	Claims       = Artifact{Name: "Claims Ledger", S3Prefix: "claims/", LocalDir: ".waivers", Durable: true, MaxAge: 3 * Day, Producer: "Claims", PerLeague: true}
+	Archive  = Artifact{Name: "Daily Archive", S3Prefix: "archive/", LocalDir: ".archive", Durable: true, MaxAge: 2 * Day, Producer: "Archive", Partitioned: true, NoBackfill: true, Cadence: YearRound}
+	Backtest = Artifact{Name: "Projection Snapshots", S3Prefix: "backtest/", LocalDir: ".backtest", Durable: true, MaxAge: 2 * Day, Producer: "Lineup", PerTenant: true, PerLeague: true, Cadence: InSeasonOnly}
+	// RunLedger is YearRound although its producer is an in-season job. The
+	// entrypoint writes a ledger row for each launch, and a job that the season
+	// gate stops has launched.
+	RunLedger = Artifact{Name: "Run Ledger", S3Prefix: "runledger/", LocalDir: ".lineup/runs", Durable: true, MaxAge: 6 * time.Hour, Producer: "Lineup", PerTenant: true, Cadence: YearRound}
+	// RunOutput has a longer tolerance outside the season. In the season, Lineup
+	// writes progress below this prefix each hour. In the winter the only daily writer
+	// is Claims, so a limit of 6h was stale each night.
+	RunOutput    = Artifact{Name: "Run Output", S3Prefix: "runs/", LocalDir: ".lineup/outputs", Durable: true, MaxAge: 6 * time.Hour, Producer: "Lineup", PerTenant: true, Cadence: YearRound, OffSeasonMaxAge: 26 * time.Hour}
+	Notification = Artifact{Name: "Notifications", S3Prefix: "notifications/", LocalDir: ".lineup/notifications", Durable: true, MaxAge: 7 * Day, Producer: "", PerTenant: true, Cadence: YearRound}
+	Lineup       = Artifact{Name: "Published Lineup", S3Prefix: "lineup/", LocalDir: ".lineup", Durable: true, MaxAge: 6 * time.Hour, Producer: "Lineup", PerTenant: true, PerLeague: true, Cadence: InSeasonOnly}
+	Claims       = Artifact{Name: "Claims Ledger", S3Prefix: "claims/", LocalDir: ".waivers", Durable: true, MaxAge: 3 * Day, Producer: "Claims", PerLeague: true, Cadence: YearRound}
 
 	// The three Trades-tab artifacts. They are separate prefixes rather than
 	// one, because they have different producers and different cadences and a
@@ -162,8 +198,8 @@ var (
 	// Trades' 14h tolerance is not its 1h cadence: the Lineup schedule runs
 	// 14:00-03:00 UTC, so an 11h overnight quiet period is legitimate. This is
 	// the same reasoning as infra.go's hourlyGap (13h), plus slack.
-	Trades      = Artifact{Name: "Pending Offers", S3Prefix: "trades/", LocalDir: ".trades", Durable: true, MaxAge: 14 * time.Hour, Producer: "Lineup", PerTenant: true, PerLeague: true}
-	TradeValues = Artifact{Name: "Trade Values Table", S3Prefix: "tradevalues/", LocalDir: ".tradevalues", Durable: true, MaxAge: 26 * time.Hour, Producer: "TeamValues", PerLeague: true}
+	Trades      = Artifact{Name: "Pending Offers", S3Prefix: "trades/", LocalDir: ".trades", Durable: true, MaxAge: 14 * time.Hour, Producer: "Lineup", PerTenant: true, PerLeague: true, Cadence: InSeasonOnly}
+	TradeValues = Artifact{Name: "Trade Values Table", S3Prefix: "tradevalues/", LocalDir: ".tradevalues", Durable: true, MaxAge: 26 * time.Hour, Producer: "TeamValues", PerLeague: true, Cadence: YearRound}
 	// AvailablePool backs the app's Pickups screen: every unowned player joined
 	// onto HKB value and 30-day momentum. Produced by TeamValues rather than a
 	// schedule of its own, because that job already fetches both inputs — the
@@ -176,16 +212,16 @@ var (
 	//
 	// No job writes this artifact or RosterValues for another league yet.
 	// TeamValues reads the original league only.
-	AvailablePool = Artifact{Name: "Available Player Pool", S3Prefix: "pool/", LocalDir: ".pool", Durable: true, MaxAge: 26 * time.Hour, Producer: "TeamValues", PerLeague: true}
+	AvailablePool = Artifact{Name: "Available Player Pool", S3Prefix: "pool/", LocalDir: ".pool", Durable: true, MaxAge: 26 * time.Hour, Producer: "TeamValues", PerLeague: true, Cadence: YearRound}
 	// RosterValues backs the app's My Team screen: every rostered player joined
 	// onto HKB value and 30-day momentum, ONE OBJECT PER TEAM keyed by Fantrax
 	// team id. Produced by TeamValues beside AvailablePool for the same reason
 	// and with the same 26h tolerance. NOT PerTenant, like its two siblings: a
 	// team's roster is a property of the league, and which team is YOURS is
 	// resolved at read time by GET /v1/roster/values.
-	RosterValues = Artifact{Name: "Roster Values", S3Prefix: "roster/", LocalDir: ".roster", Durable: true, MaxAge: 26 * time.Hour, Producer: "TeamValues", PerLeague: true}
+	RosterValues = Artifact{Name: "Roster Values", S3Prefix: "roster/", LocalDir: ".roster", Durable: true, MaxAge: 26 * time.Hour, Producer: "TeamValues", PerLeague: true, Cadence: YearRound}
 
-	TradeOffers = Artifact{Name: "Trade Offer Log", S3Prefix: "analysis/trade-offers/", LocalDir: ".tradeoffers", Durable: true, MaxAge: 2 * Day, Producer: "Lineup", Partitioned: true, NoBackfill: true, PerTenant: true, PerLeague: true}
+	TradeOffers = Artifact{Name: "Trade Offer Log", S3Prefix: "analysis/trade-offers/", LocalDir: ".tradeoffers", Durable: true, MaxAge: 2 * Day, Producer: "Lineup", Partitioned: true, NoBackfill: true, PerTenant: true, PerLeague: true, Cadence: InSeasonOnly}
 
 	// Reports holds the three private dashboard artifacts — model.json,
 	// gap.json, views.json — that projection-site used to publish to the
@@ -201,9 +237,9 @@ var (
 	// daily schedule, so the newest object's age is an honest reading for the
 	// set. The residual cost is that one of the three soft-failing in
 	// projection-site while the others succeed does not move this row.
-	Reports = Artifact{Name: "Private Dashboard Reports", S3Prefix: "reports/", LocalDir: ".reports", Durable: true, MaxAge: 26 * time.Hour, Producer: "ProjectionReports", PerTenant: true, PerLeague: true}
+	Reports = Artifact{Name: "Private Dashboard Reports", S3Prefix: "reports/", LocalDir: ".reports", Durable: true, MaxAge: 26 * time.Hour, Producer: "ProjectionReports", PerTenant: true, PerLeague: true, Cadence: YearRound}
 
-	Session = Artifact{Name: "Fantrax Session", S3Prefix: "session/", LocalDir: ".fantrax-cache", Durable: true, MaxAge: 7 * Day, Producer: "", PerTenant: true}
+	Session = Artifact{Name: "Fantrax Session", S3Prefix: "session/", LocalDir: ".fantrax-cache", Durable: true, MaxAge: 7 * Day, Producer: "", PerTenant: true, Cadence: YearRound}
 
 	// Progress shares the runs/ prefix with RunOutput; it is not a separate
 	// listing target, so it is deliberately absent from All().
@@ -223,7 +259,10 @@ var (
 	// arrangement that let the run ledger's readers and writers drift apart and
 	// blind alerting for three days (rosterbot-3vr). One declaration, two
 	// importers, no restatement.
-	TenantRoster = Artifact{Name: "Tenant Roster", S3Prefix: "tenants/", LocalDir: ".lineup/tenants", Durable: true, MaxAge: 26 * time.Hour, Producer: "Lineup"}
+	//
+	// YearRound although its producer is an in-season job: the dispatcher
+	// publishes it on each launch, before the season gate in the task runs.
+	TenantRoster = Artifact{Name: "Tenant Roster", S3Prefix: "tenants/", LocalDir: ".lineup/tenants", Durable: true, MaxAge: 26 * time.Hour, Producer: "Lineup", Cadence: YearRound}
 
 	// FootballTrades holds one dedup marker object per Sleeper trade
 	// transaction_id (check -> send -> mark, rosterbot-chs). Deliberately no
@@ -289,7 +328,7 @@ var (
 	// hold that persists past the MaxAge reads as the stale job it is. A
 	// sibling of the marker prefix, never nested, on the same reasoning as
 	// FootballOffers.
-	FootballPickupSnapshot = Artifact{Name: "Football Pickup Snapshot", S3Prefix: "football/pickups-snapshot/", LocalDir: ".football/pickups-snapshot", Durable: true, MaxAge: 2 * Day, Producer: "FootballPickups"}
+	FootballPickupSnapshot = Artifact{Name: "Football Pickup Snapshot", S3Prefix: "football/pickups-snapshot/", LocalDir: ".football/pickups-snapshot", Durable: true, MaxAge: 2 * Day, Producer: "FootballPickups", Cadence: YearRound}
 
 	// ILStarts holds one dedup marker per (player, start date) for the
 	// "IL-slotted player has an announced start" alert. Same shape and same

@@ -28,6 +28,7 @@ import (
 	"github.com/nixon-commits/rosterbot/internal/lineupapi/ddbuser"
 	"github.com/nixon-commits/rosterbot/internal/lineupapi/kmscreds"
 	"github.com/nixon-commits/rosterbot/internal/lineupapi/s3lineup"
+	"github.com/nixon-commits/rosterbot/internal/schedule"
 	"github.com/nixon-commits/rosterbot/internal/sleeperdir"
 	"github.com/nixon-commits/rosterbot/internal/statestore/layout"
 	"github.com/nixon-commits/rosterbot/lambda/internal/ecsrun"
@@ -88,6 +89,11 @@ func buildStores(ctx context.Context, bucket string) (lineupapi.Config, error) {
 	if cfg.Infra, err = s3lineup.NewInfra(ctx, bucket); err != nil {
 		return cfg, fmt.Errorf("init s3 infra store: %w", err)
 	}
+	// The season bounds for the Infra page, from MLB statsapi with no
+	// credentials. The cache is in /tmp, as for Sleeper below.
+	seasons := schedule.NewClient()
+	seasons.CacheDir = "/tmp/mlb-cache"
+	cfg.Seasons = seasons
 	// The tenant directory (rosterbot-crq.10). A session's subject resolves
 	// against this; the bearer token deliberately does not, so an operator can
 	// still get in when this table is unreachable or has not been migrated yet.

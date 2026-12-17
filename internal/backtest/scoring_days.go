@@ -10,6 +10,12 @@ import (
 type ExcludedDay struct {
 	Date   time.Time `json:"date"`
 	Reason string    `json:"reason"`
+	// NoMatchup is true when a weekly period contains the date and the team had
+	// no matchup in it (a bye, or a round after an elimination). It is false for
+	// a date outside the period list. That case is not a fact about the team:
+	// after a year rollover, the list of the new league contains no day of last
+	// season.
+	NoMatchup bool `json:"-"`
 }
 
 // SplitScoringDays partitions a window's days into the ones the team's
@@ -38,7 +44,7 @@ func SplitScoringDays(days []fantrax.DayRoster, classify func(time.Time) (fantra
 			scoring = append(scoring, day)
 			continue
 		}
-		excluded = append(excluded, ExcludedDay{Date: day.Date, Reason: sd.Reason})
+		excluded = append(excluded, ExcludedDay{Date: day.Date, Reason: sd.Reason, NoMatchup: sd.Period != nil})
 	}
 	return scoring, excluded, nil
 }

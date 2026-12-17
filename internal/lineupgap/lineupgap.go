@@ -20,6 +20,7 @@
 package lineupgap
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -28,6 +29,22 @@ import (
 
 // gapsFilename is the leaf object name in every partition.
 const gapsFilename = "gaps.ndjson"
+
+// NoMatchupFilename is the leaf object name of the marker for a day on which
+// the team had no scoring matchup. It is the counterpart of
+// analysis.SkipMarkerFilename: the Infra listers can see only the key, so the
+// name is the whole signal. It is NOT gapsFilename, so Reader never decodes it.
+const NoMatchupFilename = "no-matchup.json"
+
+// NoMatchup records that a date has no gap row on purpose, because the lineup
+// scored for nobody (a bye, or a round after an elimination). Without it, the
+// Infra page cannot tell that day from one that the grade job missed
+// (rosterbot-3wg5).
+type NoMatchup struct {
+	Dt        string    `json:"dt"`
+	Reason    string    `json:"reason"`
+	WrittenAt time.Time `json:"written_at"`
+}
 
 // Row is one day's lineup decision graded against hindsight.
 //
@@ -52,9 +69,11 @@ func (r Row) Efficiency() float64 {
 	return r.ActualPts / r.OptimalPts
 }
 
-// Writer persists a day's gap rows to the store.
+// Writer persists a day's gap rows to the store, or a marker that says the day
+// has none.
 type Writer interface {
 	WriteGaps(date time.Time, rows []Row) error
+	WriteNoMatchup(date time.Time, m NoMatchup) error
 }
 
 func objectKey(date time.Time) string {
@@ -75,4 +94,17 @@ func NewFileWriter(root string) Writer { return NewWriter(ndjsonstore.NewFileSto
 
 func (w writer) WriteGaps(date time.Time, rows []Row) error {
 	return ndjsonstore.Write(w.store, objectKey(date), rows)
+}
+
+// NoMatchupKey is the store-relative key of a date's no-matchup marker.
+func NoMatchupKey(date time.Time) string {
+	return fmt.Sprintf("dt=%s/%s", date.UTC().Format("2006-01-02"), NoMatchupFilename)
+}
+
+func (w writer) WriteNoMatchup(date time.Time, m NoMatchup) error {
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	return w.store.Put(NoMatchupKey(date), b)
 }

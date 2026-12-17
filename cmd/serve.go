@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/nixon-commits/rosterbot/internal/lineupapi"
+	"github.com/nixon-commits/rosterbot/internal/schedule"
 	"github.com/nixon-commits/rosterbot/internal/sleeperdir"
 	"github.com/nixon-commits/rosterbot/internal/statestore"
 	"github.com/nixon-commits/rosterbot/internal/statestore/layout"
@@ -84,6 +85,7 @@ func newServeMux(token string, sessionSecret []byte, lineupDir, webDir string) h
 		Enrollments: lineupapi.NewFileUserStore(lineupDir),
 		PushDevices: lineupapi.NewFileUserStore(lineupDir),
 		Infra:       lineupapi.NewFileInfraStore("."),
+		Seasons:     schedule.NewClient(),
 		// The Trades artifacts live in their own local dirs (matching their
 		// own S3 prefixes) rather than under lineupDir, so `serve` reads
 		// exactly what the producers wrote.
