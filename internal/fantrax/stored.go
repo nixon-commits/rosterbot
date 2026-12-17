@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/nixon-commits/rosterbot/internal/cache"
-	gofantrax "github.com/pmurley/go-fantrax"
 	"github.com/pmurley/go-fantrax/auth_client"
 )
 
@@ -56,13 +55,7 @@ func NewStoredClient(leagueID, teamID string, season int, store *cache.ReadOnlyS
 	if err := blockLogin(); err != nil {
 		return nil, fmt.Errorf("block the Fantrax login: %w", err)
 	}
-	pub, err := gofantrax.NewClient(leagueID, false)
-	if err != nil {
-		return nil, fmt.Errorf("fantrax public client: %w", err)
-	}
-	pub.HTTPClient = &http.Client{Transport: refuseTransport{}}
 	c := &Client{
-		public:   pub,
 		auth:     &auth_client.Client{Client: http.Client{Transport: refuseTransport{}}, LeagueID: leagueID},
 		leagueID: leagueID,
 		teamID:   teamID,
@@ -70,6 +63,7 @@ func NewStoredClient(leagueID, teamID string, season int, store *cache.ReadOnlyS
 	// The directory is not used when a default store is installed. It must not
 	// be empty, because an empty one turns the cache off.
 	c.SetCache(".cache")
+	c.adoptOldRules()
 
 	// GetPlayoffBracket names its key with the calendar year of the call. In
 	// January that year is not the season that this client reads, so make the
@@ -87,4 +81,32 @@ func NewStoredClient(leagueID, teamID string, season int, store *cache.ReadOnlyS
 		}
 	}
 	return c, nil
+}
+
+// adoptOldRules makes the rules of a league readable if only older code stored
+// them. Until December 2026 the weights and the slots had four keys, and the
+// 2026 season exists in no other form. A usable entry under the new key wins.
+// The built entry stays in memory, because the store is a ReadOnlyStore.
+//
+// If a part is absent, nothing is built, and the read of the rules then gives
+// ErrNotStored. The rules of a league are used complete or not at all.
+func (c *Client) adoptOldRules() {
+	_, _ = cache.New[LeagueRules](c.cacheDir, todayTTL).GetKeepLast(cache.Key(keyLeagueRules, c.leagueID), LeagueRules.usable,
+		func() (LeagueRules, error) {
+			r := LeagueRules{LeagueID: c.leagueID}
+			err := errors.Join(
+				readOldRule(c, "fantrax-hitter-scoring", &r.HitterScoring),
+				readOldRule(c, "fantrax-pitcher-scoring", &r.PitcherScoring),
+				readOldRule(c, "fantrax-hitter-slots", &r.HitterSlots),
+				readOldRule(c, "fantrax-pitcher-slots", &r.PitcherSlots))
+			return r, err
+		})
+}
+
+func readOldRule[T any](c *Client, key string, into *T) (err error) {
+	*into, err = cached(c, cache.Key(key, c.leagueID), tierStable, func() (T, error) {
+		var zero T
+		return zero, ErrNotStored
+	})
+	return err
 }

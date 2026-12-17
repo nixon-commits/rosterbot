@@ -41,7 +41,7 @@ A section with no data gives the reason. It does not print a zero.
 ## What the command does not do
 
 - It does not write to a store. `cache.ReadOnlyStore` keeps the cache writes of the process in memory.
-- It does not log in to Fantrax and it sends no request to Fantrax. `fantrax.NewStoredClient` refuses both. If the stores do not hold the data, the section says so. It also refuses an empty slot list or weight list, because Fantrax answered the rule request with an empty league from December 2026.
+- It does not log in to Fantrax and it sends no request to Fantrax. `fantrax.NewStoredClient` refuses both. If the stores do not hold the data, the section says so. It reads the weights and the slots from `fantrax-league-rules-<league-id>`. For the 2026 season only the four older keys exist, so it builds the rules from them, in memory. If a part is absent or empty, section 1 stops with the reason.
 - It can read the public MLB statsapi, for a game log that is not in the cache.
 
 ## Known limits

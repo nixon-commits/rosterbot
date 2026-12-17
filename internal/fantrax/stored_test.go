@@ -48,7 +48,10 @@ func TestStoredClient_ReadsAPastSeasonAtAnyAge(t *testing.T) {
 	start := time.Date(season, 3, 25, 0, 0, 0, 0, time.UTC)
 	end := time.Date(season, 9, 27, 0, 0, 0, 0, time.UTC)
 	seedEntry(t, base, cache.Key(keySeasonRange, "lg"), seasonDateRange{First: start, Last: end})
-	seedEntry(t, base, cache.Key(keyHitterSlots, "lg"), []Slot{{PosID: "001", PosName: "C"}})
+	seedEntry(t, base, cache.Key(keyLeagueRules, "lg"), LeagueRules{
+		LeagueID: "lg", HitterScoring: ScoringWeights{"HR": 4}, PitcherScoring: ScoringWeights{"K": 1},
+		HitterSlots: []Slot{{PosID: "001", PosName: "C"}}, PitcherSlots: []Slot{{PosID: "017", PosName: "P"}}})
+	seedOldRules(t, base, 2) // an older copy, which must not win
 	seedEntry(t, base, cache.Key(keyPlayoffs, "lg", strconv.Itoa(season)),
 		auth_client.PlayoffBracket{Rounds: []auth_client.PlayoffRound{{Number: 1, ScoringPeriod: 23}}})
 	c := storedClient(t, season, base)
@@ -65,6 +68,39 @@ func TestStoredClient_ReadsAPastSeasonAtAnyAge(t *testing.T) {
 	}
 	if _, found, _ := base.Get(cache.Key(keyPlayoffs, "lg", strconv.Itoa(season+1))); found {
 		t.Error("the renamed bracket entry reached the base store")
+	}
+}
+
+func seedOldRules(t *testing.T, st cache.Store, hitterSlots int) {
+	t.Helper()
+	seedEntry(t, st, "fantrax-hitter-scoring-lg", ScoringWeights{"HR": 5})
+	seedEntry(t, st, "fantrax-pitcher-scoring-lg", ScoringWeights{"K": 2})
+	seedEntry(t, st, "fantrax-hitter-slots-lg", make([]Slot, hitterSlots))
+	seedEntry(t, st, "fantrax-pitcher-slots-lg", []Slot{{PosID: "017", PosName: "P"}})
+}
+
+// The 2026 rules are stored under the four keys that older code used.
+func TestStoredClient_ReadsTheRulesOfOlderCode(t *testing.T) {
+	base := cache.NewMemStore()
+	seedOldRules(t, base, 2)
+	r, err := storedClient(t, 2026, base).GetLeagueRules()
+	if err != nil || r.HitterScoring["HR"] != 5 || r.PitcherScoring["K"] != 2 || len(r.HitterSlots) != 2 || len(r.PitcherSlots) != 1 {
+		t.Errorf("GetLeagueRules = %+v, %v", r, err)
+	}
+	if _, found, _ := base.Get(cache.Key(keyLeagueRules, "lg")); found {
+		t.Error("the built entry reached the base store")
+	}
+}
+
+// Rules with one empty or absent part are not rules.
+func TestStoredClient_RefusesIncompleteOldRules(t *testing.T) {
+	empty, absent := cache.NewMemStore(), cache.NewMemStore()
+	seedOldRules(t, empty, 0)
+	seedEntry(t, absent, "fantrax-hitter-scoring-lg", ScoringWeights{"HR": 5})
+	for name, base := range map[string]cache.Store{"empty slots": empty, "one key of four": absent} {
+		if r, err := storedClient(t, 2026, base).GetLeagueRules(); !errors.Is(err, ErrNotStored) {
+			t.Errorf("%s: GetLeagueRules = %+v, %v, want ErrNotStored", name, r, err)
+		}
 	}
 }
 
