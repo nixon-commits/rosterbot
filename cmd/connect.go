@@ -554,6 +554,41 @@ func (p provenRun) ownershipFault(class string) error {
 	return p.run.fail(tenantFault(class))
 }
 
+// notMemberOfLeagueCode is Fantrax's own wire constant for "this account is
+// not in that league". Like notLoggedInCode in session_ladder.go it arrives
+// inside a pageError block on an HTTP 200 and reaches us only because
+// auth_client.ReadBody puts the code in its error text — there is no typed
+// error and no Code field to unwrap, which is why the contract test in
+// connect_postauth_test.go drives the real ReadBody rather than this string.
+const notMemberOfLeagueCode = "NOT_MEMBER_OF_LEAGUE"
+
+// teamLookupFault reports the ownership class a MyTeamIDs failure PROVES, or
+// "" when it proves nothing and the lookup was merely interrupted.
+//
+// KEYED ON THE CODE, NOT ON THE PAGE PROSE, which is the rule the rest of this
+// repo already follows for Fantrax's wire constants (internal/fantrax/
+// version_check.go and cmd/version_check.go switch on STALE_CLIENT and
+// WARNING_NOT_LOGGED_IN the same way). The accompanying text is a sentence
+// Fantrax shows a human — "Sorry, but you are not allowed to access that page"
+// — and matching on that would break the moment they reword it, in the
+// direction of silently classifying everything as an outage again.
+//
+// Substring rather than an equality check on purpose: the live error reaches
+// here wrapped ("failed to read response body: fantrax API error
+// NOT_MEMBER_OF_LEAGUE: ..."), and that wrapper is a separate defect whose fix
+// must not be a prerequisite for this one.
+//
+// The DEFAULT IS "", and the asymmetry is the safety property, the same one
+// classifySessionProbe encodes one failure over: an unrecognized failure stays
+// on the interrupted route, where it costs a retry and an operator page. Only
+// a code Fantrax has actually put on the wire licenses demoting the tenant.
+func teamLookupFault(err error) string {
+	if err != nil && strings.Contains(err.Error(), notMemberOfLeagueCode) {
+		return lineupapi.ConnErrNoTeam
+	}
+	return ""
+}
+
 // finish runs everything downstream of a proven login.
 func (p provenRun) finish(info *fantraxUserInfo) error {
 	c := p.run
@@ -564,6 +599,17 @@ func (p provenRun) finish(info *fantraxUserInfo) error {
 	// control, and it is the only thing a proof is built from either way.
 	ownedTeams, err := c.teams()
 	if err != nil {
+		// NOT EVERY LOOKUP FAILURE IS A FAILURE TO LOOK. Fantrax answers this
+		// call with a pageError when the account is not in the league at all,
+		// which is not an interrupted lookup — it is Fantrax STATING the thing
+		// the lookup was asked to find out, and the vocabulary already has a
+		// word for it. Classified before the fall-through below so the code,
+		// not the absence of one, decides the route (rosterbot-00ez).
+		if class := teamLookupFault(err); class != "" {
+			fmt.Fprintf(c.w(), "fantrax says these credentials control no team in league %s\n",
+				c.leagueID)
+			return p.ownershipFault(class)
+		}
 		// THE BEAD'S HEADLINE SITE. This used to record
 		// login_challenge_or_timeout and needs_reconnect: a network blip
 		// fetching MyTeamIDs told the tenant that credentials Fantrax had just
