@@ -4,7 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +169,151 @@ func TestConnectTenant_PostLoginTeamLookupFailureDoesNotBlameTheTenant(t *testin
 	if err != nil && !strings.Contains(err.Error(), "connection reset by peer") {
 		t.Errorf("returned error %q does not quote the underlying failure; that string is "+
 			"the last line of log_tail and therefore what opsalert pages with", err)
+	}
+}
+
+// TestConnectTenant_TeamLookupIsClassifiedOnFantraxsOwnCode is the second half
+// of the lookup-failure story, and the half that was missing for 40 days.
+//
+// The test above proves a TRANSPORT failure must not blame the tenant. This one
+// proves its converse: when the lookup fails because Fantrax has STATED a fact
+// about the tenant's league membership, calling that an interruption is just as
+// wrong in the other direction. NOT_MEMBER_OF_LEAGUE is Fantrax saying this
+// account controls no team here — permanent, tenant-correctable, and already
+// spelled ConnErrNoTeam — and recording verification_interrupted for it tells
+// the tenant to retry a browser login that will fail identically every time,
+// while writing a FAILED ledger record into the one channel reserved for real
+// Fantrax outages (seen live for tenant EI5-…, run e36913004f32, 2026-11-19).
+//
+// Both rows run the same assertions so the two routes are pinned against each
+// other: a mutation that sends either error down the other's route fails here.
+func TestConnectTenant_TeamLookupIsClassifiedOnFantraxsOwnCode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// teamsErr is what MyTeamIDs hands back. Both values are wrapped the
+		// way the live stack wraps them, "failed to read response body"
+		// included: that prefix is a separate wrapper defect (the body WAS
+		// read), and the classification must see through it rather than be
+		// fixed by its removal.
+		teamsErr    error
+		wantStatus  lineupapi.ConnStatus
+		wantClass   string
+		wantNonZero bool
+		// wantOutcome is the RUN_OUTCOME_FILE side channel. Empty means the
+		// file must not exist: routePostAuth exits non-zero and the ledger row
+		// is authoritative there, while routeTenant exits 0 and this file is
+		// the ONLY durable statement that the run left the tenant to act.
+		wantOutcome string
+	}{
+		{
+			name: "NOT_MEMBER_OF_LEAGUE is Fantrax stating the tenant owns no team here",
+			teamsErr: errors.New("failed to read response body: fantrax API error " +
+				"NOT_MEMBER_OF_LEAGUE: Sorry, but you are not allowed to access that page"),
+			wantStatus:  lineupapi.ConnNeedsReconnect,
+			wantClass:   lineupapi.ConnErrNoTeam,
+			wantNonZero: false,
+			wantOutcome: lineupapi.RunOutcomeTenantActionable,
+		},
+		{
+			name:        "a transport failure is still nobody's fault but Fantrax's",
+			teamsErr:    errors.New("failed to read response body: connection reset by peer"),
+			wantStatus:  lineupapi.ConnInterrupted,
+			wantClass:   lineupapi.ConnErrVerificationInterrupted,
+			wantNonZero: true,
+			wantOutcome: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outcomePath := filepath.Join(t.TempDir(), "outcome")
+			t.Setenv(runOutcomeFileEnv, outcomePath)
+
+			conns, feed, out := pendingConn(t), &memFeed{}, &bytes.Buffer{}
+			d := postAuthDeps(t, conns, feed, out)
+			d.teams = func() ([]lineupapi.OwnedTeam, error) { return nil, tc.teamsErr }
+
+			err := connectTenant(context.Background(), "alice", d)
+
+			// t.Error throughout, not t.Fatal: every assertion below is part of
+			// one verdict, and a mutation that moves the route must be reported
+			// against all of them rather than stopping at the first.
+			if tc.wantNonZero && err == nil {
+				t.Error("returned nil; only the operator can act on a Fantrax outage, " +
+					"and the non-zero exit is the channel that reaches them")
+			}
+			if !tc.wantNonZero && err != nil {
+				t.Errorf("returned %v; a permanent, tenant-correctable condition must not "+
+					"manufacture a Fantrax-outage signal in the run ledger", err)
+			}
+			if len(conns.put) != 1 {
+				t.Fatalf("wrote %d connection records, want exactly 1", len(conns.put))
+			}
+			got := conns.put[0]
+			if got.Status != tc.wantStatus {
+				t.Errorf("Status = %q, want %q", got.Status, tc.wantStatus)
+			}
+			if got.LastError != tc.wantClass {
+				t.Errorf("LastError = %q, want %q", got.LastError, tc.wantClass)
+			}
+			if len(feed.written) != 1 {
+				t.Fatalf("wrote %d feed entries, want 1 — the tenant hears which of the "+
+					"two happened only here", len(feed.written))
+			}
+			outcome, readErr := os.ReadFile(outcomePath)
+			switch {
+			case tc.wantOutcome == "" && readErr == nil:
+				t.Errorf("wrote run outcome %q; routePostAuth exits non-zero and the "+
+					"ledger row already says so", outcome)
+			case tc.wantOutcome != "" && readErr != nil:
+				t.Errorf("wrote no run outcome (%v); on the exit-0 route this file is the "+
+					"only durable record that the tenant must act", readErr)
+			case tc.wantOutcome != "" && string(outcome) != tc.wantOutcome:
+				t.Errorf("run outcome = %q, want %q", outcome, tc.wantOutcome)
+			}
+		})
+	}
+}
+
+// TestConnectTenant_NotMemberOfLeagueMatchesTheForksActualError is a CONTRACT
+// test against go-fantrax, modelled on
+// TestClassifySessionProbe_MatchesTheForksActualError and written for the same
+// reason.
+//
+// The classification keys on the code Fantrax puts on the wire, but it only
+// ever sees that code because auth_client.ReadBody chooses to put it in the
+// error text — there is no typed error and no Code field to unwrap. If a fork
+// change stopped including it, every one of these would silently fall back to
+// verification_interrupted again and the regression would look exactly like the
+// Fantrax flakiness it is not. This drives the real ReadBody through the real
+// call site so that becomes a failing test instead.
+func TestConnectTenant_NotMemberOfLeagueMatchesTheForksActualError(t *testing.T) {
+	body := `{"pageError":{"code":"NOT_MEMBER_OF_LEAGUE","title":"Not Allowed",` +
+		`"text":"Sorry, but you are not allowed to access that page."}}`
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(bytes.NewBufferString(body)),
+	}
+	_, forkErr := auth_client.ReadBody(resp)
+	if forkErr == nil {
+		t.Fatal("auth_client.ReadBody accepted a pageError body; there is nothing to classify")
+	}
+
+	conns, feed := pendingConn(t), &memFeed{}
+	d := postAuthDeps(t, conns, feed, &bytes.Buffer{})
+	// Wrapped as the live caller wraps it, so the fork's text is what the
+	// classification has to find and not all it has to find.
+	d.teams = func() ([]lineupapi.OwnedTeam, error) {
+		return nil, fmt.Errorf("failed to read response body: %w", forkErr)
+	}
+
+	if err := connectTenant(context.Background(), "alice", d); err != nil {
+		t.Errorf("connectTenant returned %v, want nil", err)
+	}
+	if len(conns.put) != 1 {
+		t.Fatalf("wrote %d connection records, want 1", len(conns.put))
+	}
+	if got := conns.put[0].LastError; got != lineupapi.ConnErrNoTeam {
+		t.Errorf("LastError = %q, want %q — the fork's error no longer carries the code "+
+			"the classification keys on", got, lineupapi.ConnErrNoTeam)
 	}
 }
 
